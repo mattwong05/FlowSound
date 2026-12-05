@@ -56,10 +56,10 @@
             FlowSound fades and pauses Apple Music or Spotify when other apps play audio, then restores it when things become quiet again. Netease Cloud Music is available as an experimental adapter.
           </p>
           <div class="actions">
-            <a class="button primary" data-i18n="download" href="https://github.com/mattwong05/FlowSound/releases/latest">
-              Download 0.18.0
+            <a class="button primary" data-i18n="download" href="https://github.com/mattwong05/FlowSound/releases/download/v0.18.2/FlowSound-0.18.2.zip">
+              Download 0.18.2
             </a>
-            <a class="button secondary" data-i18n="installGuide" href="https://github.com/mattwong05/FlowSound/blob/main/INSTALL.md">
+            <a class="button secondary" data-i18n="installGuide" href="https://github.com/mattwong05/FlowSound/blob/v0.18.2/INSTALL.md">
               Installation guide
             </a>
           </div>
@@ -104,7 +104,7 @@
                 <span data-i18n="withoutBadge">manual</span>
               </div>
               <div class="track-row">
-                <span data-i18n="appleMusicLabel">Apple Music / Spotify / Netease</span>
+                <span data-i18n="appleMusicLabel">Apple Music / Spotify</span>
                 <div class="track-line music-line full-line"></div>
               </div>
               <div class="track-row">
@@ -120,7 +120,7 @@
                 <span data-i18n="withBadge">automatic</span>
               </div>
               <div class="track-row">
-                <span data-i18n="appleMusicLabel">Apple Music / Spotify / Netease</span>
+                <span data-i18n="appleMusicLabel">Apple Music / Spotify</span>
                 <div class="timeline">
                   <i class="music-play"></i>
                   <i class="music-fade-out"></i>
@@ -153,9 +153,9 @@
 
       <section class="section release-section" id="whats-new">
         <div class="section-heading">
-          <p class="eyebrow" data-i18n="releaseEyebrow">New in 0.18.0</p>
-          <h2 data-i18n="releaseTitle">A clearer place for every setting.</h2>
-          <p data-i18n="releaseText">Native controls, considered spacing, and a simpler way to decide which apps can interrupt your music.</p>
+          <p class="eyebrow" data-i18n="releaseEyebrow">New in 0.18.2</p>
+          <h2 data-i18n="releaseTitle">Back to your original volume.</h2>
+          <p data-i18n="releaseText">FlowSound now checks the volume Apple Music actually applies at each step of a fade. Even at very low volume, music can pause and return to its previous level.</p>
         </div>
         <div class="release-layout">
           <figure class="settings-preview">
@@ -169,18 +169,18 @@
           </figure>
           <div class="release-details">
             <article>
-              <h3 data-i18n="rulesTitle">Two lists. Clear choices.</h3>
-              <p data-i18n="rulesText">Manage watched and ignored apps side by side, with app icons and aligned controls. Changes take effect only when you save.</p>
+              <h3 data-i18n="rulesTitle">Keep volume keys quiet.</h3>
+              <p data-i18n="rulesText">Control Center is now on the default ignore list, so its volume-key feedback can play without interrupting your music.</p>
             </article>
             <article>
-              <h3 data-i18n="timingTitle">Get the timing right.</h3>
-              <p data-i18n="timingText">Adjust fades and quiet time with familiar sliders, or enter an exact value in the dedicated Sound pane.</p>
+              <h3 data-i18n="timingTitle">Handle a second interruption.</h3>
+              <p data-i18n="timingText">If another app starts playing as music fades back in, FlowSound can pause it again and return to the original volume when both interruptions end.</p>
             </article>
             <article>
-              <h3 data-i18n="reliabilityTitle">Know what’s happening.</h3>
-              <p data-i18n="reliabilityText">See monitoring and permission status in Diagnostics. Recovery handles audio-device changes and sleep/wake, while playback controls respect observable manual changes.</p>
+              <h3 data-i18n="reliabilityTitle">Adjust the volume yourself.</h3>
+              <p data-i18n="reliabilityText">When FlowSound detects your volume change, it ends the fade and keeps the new level. Diagnostics shows when you have taken control.</p>
             </article>
-            <a class="text-link" data-i18n="releaseNotes" href="https://github.com/mattwong05/FlowSound/releases/tag/v0.18.0">Read the release notes →</a>
+            <a class="text-link" data-i18n="releaseNotes" href="https://github.com/mattwong05/FlowSound/releases/tag/v0.18.2">Read the release notes →</a>
           </div>
         </div>
       </section>
@@ -269,12 +269,12 @@
           <details>
             <summary data-i18n="faqOtherPlayersQ">Can it support other music apps?</summary>
             <p data-i18n="faqOtherPlayersA">
-              Apple Music and Spotify support fades. Netease Cloud Music uses its playback menu and requires Accessibility permission. Version 0.18.1 uses pause and resume for Netease, preserving its volume and mute settings.
+              Apple Music and Spotify support fades. Experimental Netease Cloud Music support uses its playback menu to pause and resume at your chosen volume and requires Accessibility permission.
             </p>
           </details>
           <details>
             <summary data-i18n="faqFeedbackQ">Can I ignore the volume-key sound?</summary>
-            <p data-i18n="faqFeedbackA">In Settings → Applications, add com.apple.controlcenter under Advanced rules → Ignored apps. Version 0.18.1 includes Control Center in the default ignored list for macOS volume feedback.</p>
+            <p data-i18n="faqFeedbackA">FlowSound ignores Control Center by default. With a custom ignore list, you can add com.apple.controlcenter in Settings → Applications → Advanced rules.</p>
           </details>
           <details>
             <summary data-i18n="faqLanguageQ">Does it support Chinese?</summary>
@@ -284,11 +284,11 @@
           </details>
           <details>
             <summary data-i18n="faqVersionQ">Which version should I download?</summary>
-            <p data-i18n="faqVersionA">0.18.0 is the current release for both Apple Silicon and Intel Macs. Download the ZIP, move FlowSound to Applications, and follow the installation guide for first-launch approval.</p>
+            <p data-i18n="faqVersionA">Download FlowSound 0.18.2. The same ZIP works on Apple Silicon and Intel Macs. Unzip it, move FlowSound to Applications, and follow the installation guide for first-launch approval.</p>
           </details>
           <details>
             <summary data-i18n="faqMacOSQ">Does it work on macOS 26 and 27?</summary>
-            <p data-i18n="faqMacOSA">FlowSound targets macOS 15 and later. A user reported that 0.17.0 runs on macOS 26; 0.18.0 has been built and its native interface reviewed on macOS 26. Building with the macOS 27 SDK does not establish macOS 27 runtime compatibility, which still needs testing.</p>
+            <p data-i18n="faqMacOSA">FlowSound requires macOS 15 or later. On an Apple Silicon Mac running macOS 27.2.1, version 0.18.2 paused and restored Apple Music through five consecutive cycles and a second interruption during fade-in. Earlier versions were tested on macOS 26.</p>
           </details>
           <details>
             <summary data-i18n="faqWarningQ">Why does macOS warn me when opening it?</summary>

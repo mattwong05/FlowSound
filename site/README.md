@@ -21,7 +21,7 @@ The page supports English and Simplified Chinese. It uses the first supported la
 
 ## Release, header and screenshots
 
-The primary action links to GitHub's `releases/latest`, currently **0.18.0**, the official default release. FlowSound intentionally uses ad-hoc signing without Apple notarization; the installation guide explains first-launch approval in macOS Privacy & Security. Signing method and release channel are separate choices. Do not claim macOS 27 runtime validation without evidence.
+The primary action downloads the official [FlowSound 0.18.2 ZIP](https://github.com/mattwong05/FlowSound/releases/download/v0.18.2/FlowSound-0.18.2.zip) in both languages and with JavaScript disabled. The installation guide and release notes link to the same tag. On each release, update these URLs, the static English copy, and both translation dictionaries together. The installation guide covers manual first-launch approval for the ad-hoc signed build. The [compatibility record](../docs/COMPATIBILITY.md) documents the Apple Music playback checks on macOS 27.2.1.
 
 The header stays on one line: the original menu-bar mark plus a text wordmark, navigation links, and a small globe button for language selection. Below 600px, navigation moves into a separate menu. Menus support keyboard focus, Escape, outside-click and keyboard focus dismissal and mutually exclusive opening. Keep the app mark as a CSS mask so it follows the system appearance without padding from the full logo artwork.
 
