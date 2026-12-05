@@ -75,7 +75,7 @@ Default local/test packaging:
 Stable packaging requires a clean tree, a tag matching `v$(cat VERSION)` at HEAD, and HEAD to be an ancestor of `origin/main`. Official releases use ad-hoc signing by default and need no Developer ID certificate:
 
 ```sh
-RELEASE_CHANNEL=stable RELEASE_TAG=v0.18.0 NOTARIZE=0 scripts/package-release.sh
+RELEASE_CHANNEL=stable RELEASE_TAG="v$(cat VERSION)" NOTARIZE=0 scripts/package-release.sh
 ```
 
 Use the tag matching the current `VERSION`. Keep `SIGN_IDENTITY` unset for ad-hoc distribution. Both signing paths include `packaging/FlowSound.entitlements`. The generated notes and `BUILD_INFO.txt` must identify the actual signing method and whether notarization completed. Ad-hoc releases guide users through **System Settings > Privacy & Security > Open Anyway**; see [INSTALL.md](INSTALL.md).

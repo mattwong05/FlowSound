@@ -17,19 +17,17 @@ If Accessibility is already enabled but Netease still fails with `-1719` or an a
 
 ## Recommended Install
 
-1. Open the [latest GitHub Release](https://github.com/mattwong05/FlowSound/releases/latest).
-2. Download the universal arm64/x86_64 `FlowSound-<version>.zip`.
-3. Download `SHA256SUMS.txt`.
-4. Verify the checksum:
+1. Download [FlowSound 0.18.2 for Apple Silicon and Intel](https://github.com/mattwong05/FlowSound/releases/download/v0.18.2/FlowSound-0.18.2.zip).
+2. Save the [SHA-256 checksum](https://github.com/mattwong05/FlowSound/releases/download/v0.18.2/SHA256SUMS.txt) beside the ZIP.
+3. Run this command in that directory and confirm the ZIP reports `OK`.
 
    ```sh
    shasum -a 256 -c SHA256SUMS.txt
    ```
 
-5. Unzip `FlowSound-<version>.zip`.
-6. Move `FlowSound.app` to `/Applications`.
-7. Open `FlowSound.app`. If macOS blocks it because the developer cannot be verified, follow the manual approval steps below.
-8. Approve the macOS permission prompts.
+4. Quit any running copy of FlowSound, unzip `FlowSound-0.18.2.zip` and move `FlowSound.app` to `/Applications`.
+5. Open FlowSound. If macOS blocks first launch, follow the manual approval steps below.
+6. Approve the permission prompts for your selected player.
 
 FlowSound lives in the menu bar. It does not appear in the Dock.
 

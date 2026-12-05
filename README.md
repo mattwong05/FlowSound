@@ -16,19 +16,17 @@ The static site lives in [`site/`](site/) and supports English and Simplified Ch
 
 ## Download
 
-Public releases are published on GitHub:
+**[Download FlowSound 0.18.2 for macOS](https://github.com/mattwong05/FlowSound/releases/download/v0.18.2/FlowSound-0.18.2.zip)** · macOS 15 or later · Apple Silicon and Intel
 
-https://github.com/mattwong05/FlowSound/releases
+The official release improves low-volume fades and recovery after repeated interruptions. Apple Music playback was tested on macOS 27.2.1. [Release notes](docs/releases/0.18.2.md)
 
-[Download FlowSound 0.18.0](https://github.com/mattwong05/FlowSound/releases/latest), the current official release, with the redesigned native interface and reliability improvements. It is a universal, ad-hoc signed build, distributed without Developer ID signing or Apple notarization. First launch may require approval in **System Settings > Privacy & Security > Open Anyway**. See [release notes](docs/releases/0.18.0.md) for changes and validation limits.
-
-Download `FlowSound-<version>.zip` and `SHA256SUMS.txt`, then verify the archive:
+Download the [SHA-256 checksum](https://github.com/mattwong05/FlowSound/releases/download/v0.18.2/SHA256SUMS.txt) beside the ZIP and verify it before installation.
 
 ```sh
 shasum -a 256 -c SHA256SUMS.txt
 ```
 
-See [INSTALL.md](INSTALL.md) for installation, first-run permissions, manual opening instructions, and uninstall steps.
+FlowSound is ad-hoc signed and distributed without Apple notarization. First launch may require approval in **System Settings > Privacy & Security > Open Anyway**. [Installation and permissions](INSTALL.md)
 
 ## Branch Policy
 
