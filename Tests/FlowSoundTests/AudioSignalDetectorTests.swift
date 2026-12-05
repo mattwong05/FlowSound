@@ -8,9 +8,10 @@ import Testing
     #expect(detector.record(rms: 0.2, threshold: 0.1, activeDuration: 1, now: 0) == nil)
     #expect(detector.record(rms: 0.2, threshold: 0.1, activeDuration: 1, now: 0.5) == nil)
     #expect(detector.record(rms: 0.2, threshold: 0.1, activeDuration: 1, now: 1) == .active)
-    #expect(detector.checkQuiet(now: 2) == nil)
-    #expect(detector.checkQuiet(now: 2.25) == .quiet)
-    #expect(detector.checkQuiet(now: 3) == nil)
+    #expect(detector.record(rms: 0, threshold: 0.1, activeDuration: 1, now: 1.1) == nil)
+    #expect(detector.record(rms: 0, threshold: 0.1, activeDuration: 1, now: 2) == nil)
+    #expect(detector.record(rms: 0, threshold: 0.1, activeDuration: 1, now: 2.36) == .quiet)
+    #expect(detector.record(rms: 0, threshold: 0.1, activeDuration: 1, now: 3) == nil)
 }
 
 @Test func detectorDoesNotAccumulateIsolatedBursts() {
@@ -31,7 +32,6 @@ import Testing
 
 @Test func initialQuietRequiresObservedSamplesAndIsReportedOnce() {
     var detector = AudioSignalDetector()
-    #expect(detector.checkQuiet(now: 100) == nil)
     for time in [100.0, 100.5, 101.0] {
         #expect(detector.record(rms: 0, threshold: 0.1, activeDuration: 1, now: time) == nil)
     }
@@ -63,14 +63,6 @@ import Testing
     #expect(measurePCM([Float32](), format: pcmFormat(bits: 32, flags: kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked)) == nil)
 }
 
-@Test func probeFreshnessDistinguishesNoSamplesFromMeasuredSilence() {
-    #expect(!AudioOutputMetrics(rms: 0, peak: 0).isFresh(now: 10))
-    let silence = AudioOutputMetrics(rms: 0, peak: 0, sampleCount: 512, sampledAt: 10)
-    #expect(silence.isFresh(now: 10.2))
-    #expect(!silence.isFresh(now: 11))
-    #expect(!silence.isFresh(now: 9))
-}
-
 @Test func callbackGenerationRejectsQueuedEventsFromPreviousSession() {
     let generation = AudioCallbackGeneration()
     let previous = generation.replace()
@@ -100,6 +92,32 @@ import Testing
     #expect(health.check(now: 11, hasOutput: true) == .recover)
     health.beginSession(now: 11)
     #expect(health.check(now: 16, hasOutput: true) == .fail)
+}
+
+@Test func aLostStreamAfterLoudAudioNeedsMeasuredQuietOrConfirmedIdleOutput() {
+    var detector = AudioSignalDetector()
+    var health = AudioCaptureHealth()
+    var observation = OutputProcessObservation()
+    health.beginSession(now: 0)
+    _ = health.recordSample(now: 1)
+    #expect(detector.record(rms: 0.8, threshold: 0.1, activeDuration: 0, now: 1) == .active)
+    #expect(detector.record(rms: 0, threshold: 0.1, activeDuration: 0, now: 6) == nil)
+    observation.record(hasOutput: false, now: 6)
+    observation.record(hasOutput: nil, now: 6.5)
+    #expect(!observation.confirmsIdle(now: 7.5))
+    #expect(detector.activity == .active)
+    for time in [8.0, 8.5, 9, 9.5] { observation.record(hasOutput: false, now: time) }
+    #expect(observation.confirmsIdle(now: 9.5))
+    detector.confirmQuiet()
+    #expect(detector.activity == .quiet)
+    #expect(health.check(now: 9.5, hasOutput: observation.hasOutput) == .waitForSamples)
+    #expect(health.check(now: 60, hasOutput: false) == nil)
+    #expect(!observation.confirmsIdle(now: 60))
+    observation.record(hasOutput: true, now: 60)
+    #expect(!observation.confirmsIdle(now: 60))
+    health.waitForSamples(now: 60)
+    #expect(health.check(now: 60, hasOutput: true) == nil)
+    #expect(health.check(now: 65, hasOutput: true) == .recover)
 }
 
 @Test func captureHealthGivesNewOutputSourcesTimeToDeliverFirstBuffer() {

@@ -30,20 +30,38 @@ struct AudioSignalDetector {
             if activity != .active, let lastAudibleAt,
                now - lastAudibleAt > FlowSoundConstants.activeCandidateResetDuration { candidateStartedAt = nil }
             if quietCandidateStartedAt == nil { quietCandidateStartedAt = now }
-            if !hasReportedState, now - (quietCandidateStartedAt ?? now) >= FlowSoundConstants.monitorQuietReleaseDuration {
-                hasReportedState = true
+            if (activity == .active || !hasReportedState), now - (quietCandidateStartedAt ?? now) >= FlowSoundConstants.monitorQuietReleaseDuration {
+                confirmQuiet()
                 return .quiet
             }
         }
         return nil
     }
 
-    mutating func checkQuiet(now: TimeInterval) -> AudioActivity? {
-        guard activity == .active, let lastAudibleAt,
-              now - lastAudibleAt >= FlowSoundConstants.monitorQuietReleaseDuration else { return nil }
+    mutating func confirmQuiet() {
         activity = .quiet
         candidateStartedAt = nil
-        return .quiet
+        lastAudibleAt = nil
+        hasReportedState = true
+    }
+}
+
+/// Only successive, complete HAL queries can establish that the monitored sources have stopped.
+struct OutputProcessObservation {
+    private(set) var hasOutput: Bool?
+    private var idleSince: TimeInterval?
+    private var observedAt: TimeInterval?
+
+    mutating func record(hasOutput: Bool?, now: TimeInterval) {
+        if let observedAt, now - observedAt > 1 { idleSince = nil }
+        observedAt = now
+        self.hasOutput = hasOutput
+        idleSince = hasOutput == false ? (idleSince ?? now) : nil
+    }
+
+    func confirmsIdle(now: TimeInterval) -> Bool {
+        guard let idleSince, let observedAt, now - observedAt <= 1 else { return false }
+        return now - idleSince >= FlowSoundConstants.monitorQuietReleaseDuration
     }
 }
 
@@ -79,12 +97,18 @@ struct AudioCaptureHealth {
         return wasWaiting
     }
 
-    mutating func check(now: TimeInterval, hasOutput: Bool) -> Action? {
-        if hasOutput {
+    mutating func waitForSamples(now: TimeInterval) {
+        isWaiting = true
+        lastSampleAt = nil
+        startedAt = now
+    }
+
+    mutating func check(now: TimeInterval, hasOutput: Bool?) -> Action? {
+        if hasOutput == true {
             if outputStartedAt == nil { outputStartedAt = now }
         } else { outputStartedAt = nil }
         guard now - (lastSampleAt ?? startedAt) >= 5 else { return nil }
-        if hasCapturedSamples || outputStartedAt.map({ now - $0 >= 5 }) == true {
+        if (hasCapturedSamples && hasOutput != false) || outputStartedAt.map({ now - $0 >= 5 }) == true {
             isWaiting = true
             guard missingSampleRecoveries < 2 else { return .fail }
             missingSampleRecoveries += 1

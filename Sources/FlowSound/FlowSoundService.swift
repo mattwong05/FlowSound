@@ -10,6 +10,8 @@ final class FlowSoundService {
     private let activityMonitor: AudioActivityMonitor
     private var stateMachine = DuckingStateMachine()
     private var currentTask: Task<Void, Never>?
+    private var cleanupTask: Task<Void, Never>?
+    private var cleanupCount = 0
     private var quietTask: Task<Void, Never>?
     private var monitorTask: Task<Void, Never>?
     private var generation = UUID()
@@ -17,17 +19,23 @@ final class FlowSoundService {
     private var quietSince: ContinuousClock.Instant?
     private var restoreSession: RestoreSession?
 
-    private struct RestoreSession {
+    private final class RestoreSession {
+        init(player: ControlledMusicPlayer, instance: Int32, adapter: any MusicControlAdapter) {
+            self.player = player
+            self.instance = instance
+            self.adapter = adapter
+        }
         let player: ControlledMusicPlayer
-        let instance: Int32?
-        let target: MusicRestoreTarget
+        let instance: Int32
+        let adapter: any MusicControlAdapter
+        var progress: MusicControlProgress?
     }
 
     private(set) var monitorStatus: AudioMonitorStatus = .stopped {
         didSet { if oldValue != monitorStatus { onStateChanged?(state) } }
     }
     private(set) var restoreDeadline: Date?
-    private(set) var lastActivity: AudioActivity = .quiet
+    private(set) var lastActivity: AudioActivity?
     private(set) var lastControlError: String?
     private(set) var lastControlSucceededAt: Date?
     private(set) var state: DuckingState = .disabled {
@@ -57,14 +65,15 @@ final class FlowSoundService {
     }
 
     func disable() {
+        guard state != .disabled else { return }
         cancelControl()
         monitorGeneration = UUID()
         monitorTask?.cancel()
         activityMonitor.stop()
         monitorStatus = .stopped
-        restoreSession = nil
-        lastActivity = .quiet
+        lastActivity = nil
         transition(.disable)
+        finishWithoutPlaying(detach: false)
     }
 
     func updateSettings(_ newSettings: FlowSoundSettings, musicAdapter newMusicAdapter: (any MusicControlAdapter)? = nil) {
@@ -73,7 +82,7 @@ final class FlowSoundService {
         settings = newSettings
         if playerChanged {
             cancelControl()
-            restoreSession = nil
+            finishWithoutPlaying(detach: true)
             lastControlError = nil
             lastControlSucceededAt = nil
             if let newMusicAdapter { musicAdapter = newMusicAdapter }
@@ -96,16 +105,19 @@ final class FlowSoundService {
         monitorTask?.cancel()
         cancelQuietWindow()
         suspendRestoreForMonitorChange()
+        lastActivity = nil
         monitorStatus = .starting
         activityMonitor.stop()
         let monitorSettings = settings
+        let cleanup = cleanupTask
         monitorTask = Task { [weak self] in
-            guard let self else { return }
+            await cleanup?.value
+            guard let self, !Task.isCancelled, monitorGeneration == token else { return }
             do {
                 try await activityMonitor.start(settings: monitorSettings)
                 guard !Task.isCancelled, monitorGeneration == token, state != .disabled else { return }
                 monitorStatus = .running
-                if state == .starting { transition(restoreSession == nil ? .monitorReady : .resumePaused) }
+                monitorReady()
                 // The monitor supplies an initial activity only after observing the new stream.
             } catch {
                 guard !Task.isCancelled, monitorGeneration == token, state != .disabled else { return }
@@ -114,15 +126,25 @@ final class FlowSoundService {
         }
     }
 
+    private func monitorReady() {
+        guard state == .starting else { return }
+        switch restoreSession?.progress?.phase {
+        case .paused: transition(.resumePaused)
+        case .attenuating, .startingPlayback, .resuming: transition(.resumePending)
+        case nil: transition(.monitorReady)
+        }
+    }
+
     private func monitorStatusChanged(_ status: AudioMonitorStatus) {
         guard state != .disabled else { return }
         monitorStatus = status
         switch status {
         case .starting, .recovering, .stopped:
+            lastActivity = nil
             cancelQuietWindow()
             suspendRestoreForMonitorChange()
         case .running:
-            if state == .starting { transition(restoreSession == nil ? .monitorReady : .resumePaused) }
+            monitorReady()
         case .failed(let message):
             cancelControl()
             transition(.failed(message))
@@ -132,15 +154,16 @@ final class FlowSoundService {
     private func handle(_ activity: AudioActivity) {
         guard state != .disabled, monitorStatus == .running else { return }
         lastActivity = activity
+        guard cleanupCount == 0 else { return }
         switch activity {
         case .active:
             cancelQuietWindow()
-            guard state == .listening || state == .restoring else { return }
+            guard state == .listening || state == .restoring || state == .awaitingRecovery else { return }
             transition(.watchedAudioStarted)
             startDucking()
         case .quiet:
             if quietSince == nil { quietSince = .now }
-            guard state == .ducking || state == .pausedByFlowSound else { return }
+            guard state == .ducking || state == .pausedByFlowSound || state == .awaitingRecovery else { return }
             scheduleRestore()
         }
     }
@@ -163,7 +186,6 @@ final class FlowSoundService {
     private func cancelControl() {
         generation = UUID()
         currentTask?.cancel()
-        currentTask = nil
         cancelQuietWindow()
     }
 
@@ -179,77 +201,76 @@ final class FlowSoundService {
             guard let self, !Task.isCancelled, generation == token,
                   lastActivity == .quiet, monitorStatus == .running else { return }
             // A pending duck owns its completion. It rechecks this same deadline below.
-            guard state == .pausedByFlowSound else { return }
+            guard state == .pausedByFlowSound || state == .awaitingRecovery else { return }
             startRestoring()
         }
     }
 
     private func startDucking() {
-        currentTask?.cancel()
+        let outgoing = currentTask
+        outgoing?.cancel()
         let token = UUID()
         generation = token
         let adapter = musicAdapter
         let player = settings.controlledMusicPlayer
         let operationSettings = settings
+        let cleanup = cleanupTask
         currentTask = Task { [weak self] in
-            guard let self else { return }
+            await outgoing?.value
+            await cleanup?.value
+            guard let self, isCurrent(token) else { return }
             do {
                 let instance = await adapter.instanceIdentifier()
                 guard isCurrent(token) else { return }
-                let target = try await adapter.duck(settings: operationSettings)
-                guard isCurrent(token) else { return }
-                guard let target else {
-                    if let session = restoreSession, session.player == player, session.instance == instance {
-                        let stillOwned = try await adapter.mayRestore(session.target)
-                        guard isCurrent(token) else { return }
-                        if stillOwned {
-                            transition(.duckCompleted)
-                            if lastActivity == .quiet { scheduleRestore() }
-                            return
-                        }
-                    }
+                guard let instance else {
                     restoreSession = nil
                     transition(.duckSkipped)
                     return
                 }
-                let isRelative: Bool
-                if case .relativeSteps = target { isRelative = true } else { isRelative = false }
-                if isRelative || restoreSession?.player != player || restoreSession?.instance != instance {
-                    restoreSession = RestoreSession(player: player, instance: instance, target: target)
+                let session: RestoreSession
+                if let old = restoreSession, old.player == player, old.instance == instance {
+                    session = old
+                } else {
+                    session = RestoreSession(player: player, instance: instance, adapter: adapter.bound(to: instance))
+                    restoreSession = session
+                }
+                let owned = try await session.adapter.duck(settings: operationSettings, previous: session.progress) {
+                    session.progress = $0
+                }
+                guard isCurrent(token) else { return }
+                guard owned else {
+                    restoreSession = nil
+                    transition(.duckSkipped)
+                    return
                 }
                 lastControlError = nil
                 lastControlSucceededAt = Date()
                 transition(.duckCompleted)
-                // Quiet can arrive and expire while duck() is still awaiting a command.
                 if lastActivity == .quiet { scheduleRestore() }
             } catch {
                 guard isCurrent(token) else { return }
-                controlFailed(error)
+                await controlFailed(error, token: token)
             }
         }
     }
 
     private func startRestoring() {
-        guard let session = restoreSession, session.player == settings.controlledMusicPlayer else { return }
+        guard let session = restoreSession, let progress = session.progress else { return }
         restoreDeadline = nil
-        currentTask?.cancel()
         let token = UUID()
         generation = token
-        let adapter = musicAdapter
         let operationSettings = settings
         transition(.watchedAudioStopped)
         currentTask = Task { [weak self] in
             guard let self else { return }
             do {
-                let instance = await adapter.instanceIdentifier()
+                let instance = await session.adapter.instanceIdentifier()
                 guard isCurrent(token) else { return }
-                let mayRestore = instance == session.instance ? try await adapter.mayRestore(session.target) : false
-                guard isCurrent(token) else { return }
-                guard mayRestore else {
+                guard instance == session.instance else {
                     relinquishControl()
                     return
                 }
-                try await adapter.restore(session.target, settings: operationSettings)
+                try await session.adapter.restore(progress, settings: operationSettings) { session.progress = $0 }
                 guard isCurrent(token) else { return }
                 restoreSession = nil
                 lastControlError = nil
@@ -257,7 +278,78 @@ final class FlowSoundService {
                 transition(.restoreCompleted)
             } catch {
                 guard isCurrent(token) else { return }
-                controlFailed(error)
+                await controlFailed(error, token: token)
+            }
+        }
+    }
+
+    var pendingRestoreVolume: Int? {
+        guard cleanupCount == 0 else { return nil }
+        switch state {
+        case .disabled, .error, .pausedByFlowSound, .awaitingRecovery:
+            guard case .absoluteVolume(let value) = restoreSession?.progress?.target else { return nil }
+            return value
+        default: return nil
+        }
+    }
+
+    func restoreVolumeOnly() {
+        guard pendingRestoreVolume != nil else { return }
+        cancelControl()
+        finishWithoutPlaying(detach: false)
+    }
+
+    func shutdown() async {
+        if state == .disabled, cleanupCount == 0, restoreSession != nil {
+            finishWithoutPlaying(detach: false)
+        } else {
+            disable()
+        }
+        await cleanupTask?.value
+        await currentTask?.value
+    }
+
+    // Always join the outgoing command. Its final write/acknowledgement belongs
+    // to this specific session even if the selected player has since changed.
+    private func finishWithoutPlaying(detach: Bool) {
+        let outgoing = currentTask
+        let previousCleanup = cleanupTask
+        let session = restoreSession
+        if detach { restoreSession = nil }
+        guard let session else { return }
+        cleanupCount += 1
+        cleanupTask = Task { [weak self] in
+            await previousCleanup?.value
+            await outgoing?.value
+            guard let self else { return }
+            defer {
+                cleanupCount -= 1
+                onStateChanged?(state)
+            }
+            do {
+                if let progress = session.progress,
+                   let adapter = session.adapter as? any AbsoluteVolumeMusicControlAdapter,
+                   await adapter.instanceIdentifier() == session.instance {
+                    try await adapter.restoreVolumeOnly(progress)
+                }
+                session.progress = nil
+                guard restoreSession === session else { return }
+                restoreSession = nil
+                lastControlError = nil
+                if case .error = state, monitorStatus == .running {
+                    self.retry()
+                } else if state == .pausedByFlowSound || state == .awaitingRecovery {
+                    transition(.controlRelinquished)
+                }
+            } catch MusicControlAdapterError.userIntervened {
+                session.progress = nil
+                guard restoreSession === session else { return }
+                relinquishControl()
+            } catch {
+                FlowSoundDiagnostics.log("Volume restore failed: \(error.localizedDescription)")
+                guard restoreSession === session else { return }
+                lastControlError = error.localizedDescription
+                if state != .disabled { transition(.failed(error.localizedDescription)) }
             }
         }
     }
@@ -268,21 +360,43 @@ final class FlowSoundService {
 
     private func relinquishControl() {
         restoreSession = nil
+        if case .error = state, monitorStatus == .running {
+            retry()
+        } else {
+            transition(.controlRelinquished)
+        }
         lastControlError = FlowSoundLanguage.current == .simplifiedChinese
-            ? "播放器状态或音量已改变，已放弃自动恢复。"
-            : "Player state or volume changed; automatic restore was relinquished."
-        transition(.controlRelinquished)
+            ? "已保留播放器当前的播放状态和音量。"
+            : "FlowSound has released control of the player."
+        onStateChanged?(state)
     }
 
-    private func controlFailed(_ error: Error) {
+    private func controlFailed(_ error: Error, token: UUID) async {
         cancelQuietWindow()
         if case MusicControlAdapterError.userIntervened = error {
-            relinquishControl()
+            // A playback change transfers playback ownership to the user. Return only
+            // a slider we can still identify as ours, even if the player is now paused.
+            if let session = restoreSession, let progress = session.progress,
+               let adapter = session.adapter as? any AbsoluteVolumeMusicControlAdapter,
+               await adapter.instanceIdentifier() == session.instance {
+                guard isCurrent(token) else { return }
+                do { try await adapter.restoreVolumeOnly(progress) }
+                catch MusicControlAdapterError.userIntervened { /* The user also moved the slider. */ }
+                catch {
+                    if isCurrent(token) { fail(error) }
+                    return
+                }
+            }
+            if isCurrent(token) { relinquishControl() }
         } else {
-            lastControlError = error.localizedDescription
-            FlowSoundDiagnostics.log("Music control failed: \(error.localizedDescription)")
-            transition(.failed(error.localizedDescription))
+            fail(error)
         }
+    }
+
+    private func fail(_ error: Error) {
+        lastControlError = error.localizedDescription
+        FlowSoundDiagnostics.log("Music control failed: \(error.localizedDescription)")
+        transition(.failed(error.localizedDescription))
     }
 
     private func transition(_ event: DuckingEvent) {
@@ -302,5 +416,4 @@ enum FlowSoundConstants {
     static let fadeStepDuration: TimeInterval = 0.1
     static let activeCandidateResetDuration: TimeInterval = 0.75
     static let monitorQuietReleaseDuration: TimeInterval = 1.25
-    static let defaultRestoreVolume = 50
 }

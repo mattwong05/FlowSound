@@ -12,7 +12,7 @@ The FlowSound landing page is designed for Cloudflare Pages:
 flowsound.youseminar.cn
 ```
 
-The static site lives in [`site/`](site/) and supports English and Simplified Chinese. It defaults to English unless the browser language starts with `zh`; users can switch languages manually. The hero explains the audio-focus workflow with a before-and-after diagram and includes a Product Hunt badge with light and dark variants near the main download action.
+The static site lives in [`site/`](site/) and supports English and Simplified Chinese. It follows the first supported language in the browser preferences. A manual choice takes priority on subsequent visits.
 
 ## Download
 
@@ -46,9 +46,9 @@ FlowSound is open source and designed to be local-first:
 
 FlowSound detects whether other apps are producing audio, then controls the selected music app locally through Apple Events or explicit adapter commands. See [PRIVACY.md](PRIVACY.md) and [SECURITY.md](SECURITY.md) for details.
 
-Apple Music and Spotify are official supported music apps. Netease Cloud Music is experimental: it uses menu-state playback detection, relative volume steps, Accessibility permission, and Core Audio output feedback to confirm fade-out silence. Netease playback-state detection recognizes both English and Simplified Chinese Controls menu titles.
+Apple Music and Spotify support absolute volume, fade, pause and resume. The experimental Netease Cloud Music adapter reads the English or Simplified Chinese Controls menu to pause and resume playback.
 
-Netease Cloud Music requires Accessibility permission because FlowSound must click the app's Controls menu through local macOS UI scripting. Its volume restore is approximate: Netease exposes relative volume menu steps, usually about 5%, and does not expose an exact readable volume through AppleScript.
+Netease requires Accessibility permission for local menu commands. Its volume setting, including mute and changes made during an interruption, stays under the user’s control.
 
 If Netease control still reports `osascript is not allowed assistive access` or `-1719` after enabling Accessibility, remove FlowSound from the Accessibility list and add the current rebuilt app again. macOS can treat a rebuilt ad-hoc signed app as a different automation client.
 
@@ -60,7 +60,7 @@ The current build is a native Swift menu bar app with:
 - A tested ducking state machine.
 - Apple Music and Spotify control through AppleScript and `osascript`.
 - A `MusicControlAdapter` capability model that separates official absolute-volume players from future experimental or community relative-step adapters.
-- Experimental Netease Cloud Music support through menu commands and relative-step fade control.
+- Experimental Netease Cloud Music playback control that preserves its volume setting.
 - Adapter profile import/export for transparent community adapter metadata. Profiles are local JSON descriptions, not executable plugins, and do not trigger network requests or arbitrary script downloads.
 - Fade-out, pause, play, and fade-in behavior.
 - Playback-state check so FlowSound only restores music that it paused itself.
@@ -195,15 +195,15 @@ Open `Settings…` from the menu bar menu (or press Command-comma while FlowSoun
 - Tools: recently detected audio sources, diagnostics window, and diagnostics log path.
 - Tools > Community adapters: profile import/export for inspecting and sharing experimental or community adapter metadata.
 
-Adapter profiles currently describe identity, support level, bundle identifiers, declared capabilities, permissions, and notes. They do not contain executable control scripts and cannot add support for a brand-new player by themselves. Import reads `.json` profile files from `~/Library/Application Support/FlowSound/AdapterProfiles`; if the folder is empty, FlowSound opens it in Finder so you can place local profile files there.
+Adapter profiles describe identity, bundle identifiers, capabilities and permissions. Imported profiles, including previously saved entries, display as community metadata. Executable support and official support levels come from the bundled app. Preferences imports local JSON files from `~/Library/Application Support/FlowSound/AdapterProfiles`.
 
 FlowSound validates bundle identifiers and known Core Audio system process identifiers before saving. Invalid values are ignored and duplicates are removed. Explicitly empty lists stay empty after Save, including deleting the final app. Defaults are used for missing preferences and can be restored with Reset + Save. The selected music app is always excluded from all-apps monitoring. Saving changed monitoring rules or detection parameters restarts the Core Audio process tap when FlowSound is active. Language, fade timing, and unchanged saves do not rebuild the tap.
 
 The Tools tab keeps the raw bundle identifier workflow usable: play audio in another app, refresh Recently Detected Audio Sources, then add the displayed app to the Watched or Excluded draft directly from its row when needed. Click Save to apply the draft. The list keeps sources detected in the last 3 minutes and marks each as watched, excluded, selected music app, or just detected.
 
-Notifications are mixed on macOS. Some alert sounds come from system notification services such as `com.apple.usernoted`; some apps play their own sounds from their own process. The excluded list can suppress system notification services by default, and you can add a noisy app bundle identifier manually if you prefer to ignore that app entirely.
+Control Center (`com.apple.controlcenter`) and the system sound service (`systemsoundserverd`) are ignored by default, including volume-key feedback on macOS 27. Upgrading adds Control Center to existing nonempty ignore lists unless explicitly watched. Explicitly empty lists and later removals are respected. Apps that play their own notifications can be added individually.
 
-Safari is special-cased in watched-app-only mode because website audio is commonly emitted by WebKit helper processes instead of the `com.apple.Safari` main app process. Keeping `com.apple.Safari` in Preferences automatically expands the active Core Audio watch list to include `com.apple.WebKit.GPU`, `com.apple.WebKit.WebContent`, `com.apple.WebKit.Networking`, and `com.apple.SafariPlatformSupport.Helper`. Excluded apps still win after this expansion, so a WebKit helper listed in Excluded apps is removed from the effective watch list.
+In watched-only mode, Safari expands to its WebKit helpers. Ignoring Safari prevents that expansion. Its dedicated SafariPlatformSupport helper is also excluded. Other apps can use the same WebKit processes, so in all-apps mode you can explicitly ignore a shared helper if you want to exclude it across apps.
 
 The native toolbar and controls follow the system appearance on the running macOS version. See [the design baseline](docs/DESIGN.md) for layout, accessibility and visual acceptance conventions.
 
@@ -213,9 +213,9 @@ Preferences uses a single draft: application pickers, recent-source actions, raw
 
 Open Diagnostics from the menu or Preferences > Tools to see audio monitoring health, the latest player-control result, Accessibility and login-item status, and the remaining quiet countdown. Opening diagnostics does not request permissions or send playback commands. Automation remains “not yet verified” until a real operation succeeds. The captured stream is a mix; recent output processes are diagnostic hints, not proof of which app triggered a pause.
 
-FlowSound restores only its own completed pause for the same player instance. A player restart, manual playback, or an observable manual volume change relinquishes restoration. Official players must still be paused at volume zero before restore. Netease cannot expose an exact volume, so manual volume intervention cannot be detected reliably; relative restore remains approximate. Repeated interruption uses the most recent relative step count rather than replaying an older, larger count.
+FlowSound records the original Apple Music or Spotify volume before fading, together with the running player instance and the last volume it wrote. A second interruption preserves the original target while FlowSound still owns the fade. Manual volume or playback changes take precedence. Only a pause issued by FlowSound authorizes automatic playback.
 
-Deactivate, Quit, or changing players cancels automation and discards ownership; it does not force playback or change the old player's remaining volume. If a command fails after partially changing volume, inspect the player and adjust it manually before retrying. Commands are serialized and bounded (normally 5 seconds, fade duration plus 5 seconds for official fades). User actions occurring between observation and a command cannot be detected atomically through Apple Events.
+If a player command fails, Diagnostics offers Retry. When an original volume is recoverable, the menu also offers to restore just that volume. Deactivating, switching players or quitting attempts to return the old player’s volume without issuing Play. Recovery checks the instance and the observed player state. A player that has quit or lost Automation permission may still require manual adjustment.
 
 No captured audio is written to disk. Logs are local and bounded to a current 1 MiB file plus one rotated file. Hardware and permission checks remain separate from unit tests; see [Compatibility and acceptance](docs/COMPATIBILITY.md).
 
@@ -223,13 +223,13 @@ No captured audio is written to disk. Logs are local and bounded to a current 1 
 
 FlowSound does not poll audio volume every 0.1 seconds. Core Audio pushes captured audio buffers into FlowSound through the process tap IO callback. FlowSound computes RMS for those buffers and records the latest audible time.
 
-A 0.1 second timer checks whether the current active signal has gone quiet. Brief low-RMS buffers do not reset the active candidate immediately; FlowSound allows a 0.75 second gap so normal video/music dynamics can still satisfy the 1 second active duration. A separate 0.5 second process-output poll is used for diagnostics, and as a fallback signal only in `Only watched apps` mode. In `All apps except music` mode, active and quiet decisions use the RMS tap so stale WebKit process-output state does not stretch the quiet duration.
+Core Audio buffers drive the active and quiet decisions. Brief gaps up to 0.75 seconds allow normal variations in a video or song. When callbacks stop, FlowSound polls output processes every 0.5 seconds. Both modes can confirm that all monitored sources have stopped after at least 1.25 seconds of complete, fresh observations. Missing buffers or an unreadable process list alone cannot confirm quiet. Watched-only mode can also use active output IO as a fallback signal.
 
 On macOS 26 and newer, FlowSound configures Core Audio taps by bundle identifier and enables process restoration for apps that restart. On macOS 15, FlowSound configures taps with Core Audio process object IDs and rebuilds the tap when the relevant process list changes. On all supported systems it rebuilds its private tap after output-device/format changes and sleep/wake, with a bounded retry policy. See [the compatibility matrix](docs/COMPATIBILITY.md) for what has actually been validated.
 
 Launch-at-login registration is only attempted when macOS reports FlowSound as not registered. If System Settings already shows a pending approval state, saving Preferences again will not register another login item.
 
-When new app audio interrupts a restore, FlowSound preserves the original restore volume and fades down from the selected music app's current in-progress volume. This prevents a partial fade, including a temporary volume of `0`, from becoming the next restore target.
+When another app interrupts a fade-in, FlowSound checks the current player volume before ducking again. A user’s new setting takes precedence over a previously captured target.
 
 Useful commands for finding bundle identifiers:
 

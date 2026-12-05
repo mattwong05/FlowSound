@@ -14,6 +14,16 @@ The format is based on Keep a Changelog, and this project follows Semantic Versi
 
 ### Removed
 
+## [0.18.1] - 2026-12-05
+
+### Fixed
+
+- Retain Apple Music and Spotify volume recovery through partial commands, delayed playback acknowledgement and repeated interruptions. Respect manual changes and support restoring volume without starting playback.
+- Preserve the Netease volume slider and mute setting by using playback-only menu commands.
+- Ignore macOS volume-key feedback from Control Center by default. Apply Safari exclusion before expanding watched rules and distinguish a stopped audio source from missing capture data.
+- Show unobserved audio as waiting, share the Diagnostics window, and preserve precise timing values on subsequent saves. Reject invalid numeric input and identify imported profiles as community metadata.
+- Follow browser language preferences in order and dismiss header menus when keyboard focus leaves.
+
 ## [0.18.0] - 2026-09-23
 
 ### Added

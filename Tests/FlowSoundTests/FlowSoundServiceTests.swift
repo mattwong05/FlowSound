@@ -17,20 +17,14 @@ import Testing
     #expect(spotifyAdapter.descriptor.bundleIdentifiers == ["com.spotify.client"])
 }
 
-@Test func neteaseAdapterDeclaresExperimentalRelativeStepCapabilities() {
+@Test func neteaseAdapterDeclaresExperimentalPlaybackOnlyCapabilities() {
     let adapter = NeteaseCloudMusicControlAdapter()
 
     #expect(adapter.descriptor.supportLevel == .experimental)
     #expect(adapter.descriptor.displayName == "Netease Cloud Music")
     #expect(adapter.descriptor.capabilities.playbackState == .menuState)
-    #expect(adapter.descriptor.capabilities.volumeControl == .relativeStep)
+    #expect(adapter.descriptor.capabilities.volumeControl == .unavailable)
     #expect(adapter.descriptor.bundleIdentifiers == ["com.netease.163music"])
-}
-
-@Test func neteaseRestoreUsesConservativeRelativeStepCount() {
-    #expect(NeteaseCloudMusicControlAdapter.restoreStepCount(forFadeOutSteps: 1) == 1)
-    #expect(NeteaseCloudMusicControlAdapter.restoreStepCount(forFadeOutSteps: 2) == 2)
-    #expect(NeteaseCloudMusicControlAdapter.restoreStepCount(forFadeOutSteps: 12) == 10)
 }
 
 @Test func neteasePlaybackStateSupportsEnglishAndChineseMenuTitles() {
@@ -150,8 +144,7 @@ private actor RecordingMusicAdapter: AbsoluteVolumeMusicControlAdapter {
     }
 
     func releaseDuck() { duckContinuation?.resume(); duckContinuation = nil }
-    func instanceIdentifier() async -> Int32? { nil }
-    func mayRestore(_ target: MusicRestoreTarget) async throws -> Bool { state == .paused && volume == 0 }
+    func instanceIdentifier() async -> Int32? { 123 }
 
     func currentVolume() async throws -> Int {
         volume
@@ -165,29 +158,37 @@ private actor RecordingMusicAdapter: AbsoluteVolumeMusicControlAdapter {
         self.volume = volume
     }
 
-    func duck(settings: FlowSoundSettings) async throws -> MusicRestoreTarget? {
+    func writeVolume(_ newVolume: Int, ifCurrent expected: Int, requiringPlayback: MusicPlaybackState?) async throws {
+        guard expected == volume, requiringPlayback == nil || requiringPlayback == state else { throw MusicControlAdapterError.userIntervened }
+        volume = newVolume
+    }
+
+    func duck(settings: FlowSoundSettings, previous: MusicControlProgress?, report: MusicProgressHandler) async throws -> Bool {
         guard state == .playing else {
-            return nil
+            return state == .paused && previous?.phase == .paused && volume == 0
         }
-        let target = MusicRestoreTarget.absoluteVolume(volume)
+        let target = previous?.target ?? .absoluteVolume(volume)
+        await report(.init(target: target, expectedVolume: volume, phase: .attenuating))
         hasStartedDuck = true
         if gatedDuck { await withCheckedContinuation { duckContinuation = $0 } }
         if ignoresCancellation { try? await Task.sleep(for: duckDelay) }
         else { try await Task.sleep(for: duckDelay) }
         volume = 0
         state = .paused
-        return target
+        await report(.init(target: target, expectedVolume: 0, phase: .paused))
+        return true
     }
 
-    func restore(_ target: MusicRestoreTarget, settings: FlowSoundSettings) async throws {
-        guard case .absoluteVolume(let volume) = target else {
-            return
+    func restore(_ progress: MusicControlProgress, settings: FlowSoundSettings, report: MusicProgressHandler) async throws {
+        guard case .absoluteVolume(let original) = progress.target, volume == 0, state == .paused else {
+            throw MusicControlAdapterError.userIntervened
         }
-        restoredTargets.append(target)
+        restoredTargets.append(progress.target)
         try await Task.sleep(for: restoreLead)
         state = .playing
+        await report(.init(target: progress.target, expectedVolume: 0, phase: .resuming))
         try await Task.sleep(for: .seconds(settings.fadeInDuration))
-        self.volume = volume
+        self.volume = original
     }
 
     func play() async throws {
@@ -427,4 +428,260 @@ private final class TestAudioActivityMonitor: AudioActivityMonitor, @unchecked S
     monitor.emit(.quiet)
     try await waitForState(.listening, in: service)
     #expect(try await adapter.currentVolume() == 47)
+}
+
+// This transport exercises the same duck/restore implementation as Music and Spotify.
+// Only player I/O is simulated, so writes and their acknowledgements can fail separately.
+private actor FalliblePlayer: AbsoluteVolumeMusicControlAdapter {
+    enum Failure: Equatable { case pause, pauseAfterDelivery, fadeInAfterWrite, volumeOnly }
+    nonisolated let playerName = "Music"
+    nonisolated let descriptor = AppleScriptMusicControlAdapter().descriptor
+    var volume: Int
+    var state: MusicPlaybackState = .playing
+    private(set) var playCount = 0
+    private var failure: Failure?
+    private var pendingPlaySamples = 0
+    private let lag: Int
+    private let cleanupDelay: Duration
+
+    init(volume: Int = 60, failure: Failure? = nil, lag: Int = 0, cleanupDelay: Duration = .zero) {
+        self.volume = volume
+        self.failure = failure
+        self.lag = lag
+        self.cleanupDelay = cleanupDelay
+    }
+
+    func instanceIdentifier() async -> Int32? { 123 }
+    func currentVolume() async throws -> Int { volume }
+    func setUserVolume(_ value: Int) { volume = value }
+    func userSetPlayback(_ newState: MusicPlaybackState) { state = newState }
+    func playbackState() async throws -> MusicPlaybackState {
+        if pendingPlaySamples > 0 {
+            pendingPlaySamples -= 1
+            if pendingPlaySamples == 0 { state = .playing }
+        }
+        return state
+    }
+
+    func writeVolume(_ value: Int, ifCurrent expected: Int, requiringPlayback: MusicPlaybackState?) async throws {
+        if requiringPlayback == nil { try await Task.sleep(for: cleanupDelay) }
+        guard volume == expected, requiringPlayback == nil || state == requiringPlayback else {
+            throw MusicControlAdapterError.userIntervened
+        }
+        if requiringPlayback == nil { try failOnce(.volumeOnly) }
+        volume = value
+        if value > expected { try failOnce(.fadeInAfterWrite) }
+    }
+
+    func play() throws {
+        guard state == .paused && volume == 0 else { throw MusicControlAdapterError.userIntervened }
+        playCount += 1
+        pendingPlaySamples = lag
+        if lag == 0 { state = .playing }
+    }
+
+    func pause() throws {
+        guard state == .playing && volume == 0 else { throw MusicControlAdapterError.userIntervened }
+        try failOnce(.pause)
+        state = .paused
+        try failOnce(.pauseAfterDelivery)
+    }
+
+    private func failOnce(_ point: Failure) throws {
+        guard failure == point else { return }
+        failure = nil
+        throw BoundedProcessRunner.Failure.timedOut
+    }
+}
+
+@MainActor
+private func startFalliblePlayer(_ player: FalliblePlayer, fadeIn: TimeInterval = 0.05)
+async throws -> (FlowSoundService, TestAudioActivityMonitor, FlowSoundSettings) {
+    var settings = FlowSoundSettings.defaults
+    settings.quietDuration = 0.01
+    settings.fadeOutDuration = 0.02
+    settings.fadeInDuration = fadeIn
+    let monitor = TestAudioActivityMonitor()
+    let service = FlowSoundService(settings: settings, musicAdapter: player, activityMonitor: monitor)
+    service.enable()
+    try await waitForState(.listening, in: service)
+    monitor.emit(.active)
+    return (service, monitor, settings)
+}
+
+@Test @MainActor func failedPauseRetainsOriginalVolumeThroughRetry() async throws {
+    let player = FalliblePlayer(failure: .pause)
+    let (service, monitor, _) = try await startFalliblePlayer(player)
+    defer { service.disable() }
+    try await waitForState(.error(BoundedProcessRunner.Failure.timedOut.localizedDescription), in: service)
+    #expect(await player.volume == 0)
+    #expect(service.pendingRestoreVolume == 60)
+    service.retry()
+    try await waitForState(.awaitingRecovery, in: service)
+    monitor.emit(.quiet)
+    try await waitForState(.listening, in: service)
+    #expect(await player.volume == 60)
+    #expect(await player.playCount == 0)
+}
+
+@Test @MainActor func successfulPlayThenFailedFadeResumesFromAcknowledgedOrAttemptedVolume() async throws {
+    let player = FalliblePlayer(failure: .fadeInAfterWrite)
+    let (service, monitor, _) = try await startFalliblePlayer(player, fadeIn: 0.25)
+    defer { service.disable() }
+    try await waitForState(.pausedByFlowSound, in: service)
+    monitor.emit(.quiet)
+    try await waitForState(.error(BoundedProcessRunner.Failure.timedOut.localizedDescription), in: service)
+    #expect(await player.volume == 30)
+    service.retry()
+    try await waitForState(.awaitingRecovery, in: service)
+    monitor.emit(.quiet)
+    try await waitForState(.listening, in: service)
+    #expect(await player.volume == 60)
+    #expect(await player.playCount == 1)
+}
+
+@Test @MainActor func delayedPlaybackAcknowledgementDoesNotLoseFadeIn() async throws {
+    let player = FalliblePlayer(lag: 3)
+    let (service, monitor, _) = try await startFalliblePlayer(player)
+    defer { service.disable() }
+    try await waitForState(.pausedByFlowSound, in: service)
+    monitor.emit(.quiet)
+    try await waitForState(.listening, in: service)
+    #expect(await player.volume == 60)
+    #expect(await player.playCount == 1)
+}
+
+@Test(arguments: [false, true]) @MainActor func realFadeReinterruptionUsesLatestUserVolume(_ manualChange: Bool) async throws {
+    let player = FalliblePlayer()
+    let (service, monitor, _) = try await startFalliblePlayer(player, fadeIn: 0.55)
+    defer { service.disable() }
+    try await waitForState(.pausedByFlowSound, in: service)
+    monitor.emit(.quiet)
+    let deadline = ContinuousClock.now + .seconds(2)
+    while await player.volume == 0, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
+    let partial = await player.volume
+    #expect(partial > 0 && partial < 60)
+    if manualChange { await player.setUserVolume(85) }
+    monitor.emit(.active)
+    try await waitForState(.pausedByFlowSound, in: service)
+    monitor.emit(.quiet)
+    try await waitForState(.listening, in: service)
+    #expect(await player.volume == (manualChange ? 85 : 60))
+}
+
+@Test @MainActor func disableAndImmediateEnableCompletesVolumeOnlyRestore() async throws {
+    let player = FalliblePlayer(cleanupDelay: .milliseconds(100))
+    let (service, _, _) = try await startFalliblePlayer(player)
+    defer { service.disable() }
+    try await waitForState(.pausedByFlowSound, in: service)
+    service.disable()
+    service.enable()
+    try await waitForState(.listening, in: service)
+    #expect(await player.volume == 60)
+    #expect(await player.state == .paused)
+    #expect(await player.playCount == 0)
+}
+
+@Test @MainActor func playerSwitchFinishesPreviousVolumeRestoreBeforeNewDucking() async throws {
+    let old = FalliblePlayer(cleanupDelay: .milliseconds(120))
+    let new = FalliblePlayer(volume: 70)
+    let (service, monitor, initialSettings) = try await startFalliblePlayer(old)
+    defer { service.disable() }
+    try await waitForState(.pausedByFlowSound, in: service)
+    var settings = initialSettings
+    settings.controlledMusicPlayer = .spotify
+    service.updateSettings(settings, musicAdapter: new)
+    try await waitForState(.listening, in: service)
+    monitor.emit(.active)
+    try await waitForState(.pausedByFlowSound, in: service)
+    #expect(await old.volume == 60)
+    #expect(await old.state == .paused)
+    #expect(await new.volume == 0)
+}
+
+@Test @MainActor func failedManualVolumeOnlyRecoveryCanBeRetriedWithoutPlaying() async throws {
+    let player = FalliblePlayer(failure: .volumeOnly)
+    let (service, _, _) = try await startFalliblePlayer(player)
+    defer { service.disable() }
+    try await waitForState(.pausedByFlowSound, in: service)
+    service.restoreVolumeOnly()
+    try await waitForState(.error(BoundedProcessRunner.Failure.timedOut.localizedDescription), in: service)
+    #expect(service.pendingRestoreVolume == 60)
+    service.restoreVolumeOnly()
+    let deadline = ContinuousClock.now + .seconds(2)
+    while service.lastControlError != nil, ContinuousClock.now < deadline {
+        try await Task.sleep(for: .milliseconds(5))
+    }
+    #expect(await player.volume == 60)
+    #expect(await player.playCount == 0)
+}
+
+@Test @MainActor func newAudioDuringPlayAcknowledgementStillRestoresOriginalSlider() async throws {
+    let player = FalliblePlayer(lag: 5)
+    let (service, monitor, _) = try await startFalliblePlayer(player)
+    defer { service.disable() }
+    try await waitForState(.pausedByFlowSound, in: service)
+    monitor.emit(.quiet)
+    let deadline = ContinuousClock.now + .seconds(2)
+    while await player.playCount == 0, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
+    #expect(await player.state == .paused)
+    monitor.emit(.active)
+    try await waitForState(.pausedByFlowSound, in: service)
+    monitor.emit(.quiet)
+    try await waitForState(.listening, in: service)
+    #expect(await player.volume == 60)
+    #expect(await player.playCount == 2)
+}
+
+@Test @MainActor func userResumingPlaybackAtZeroGetsVolumeBackWithoutExtraPlay() async throws {
+    let player = FalliblePlayer()
+    let (service, monitor, _) = try await startFalliblePlayer(player)
+    defer { service.disable() }
+    try await waitForState(.pausedByFlowSound, in: service)
+    await player.userSetPlayback(.playing)
+    monitor.emit(.quiet)
+    try await waitForState(.listening, in: service)
+    #expect(await player.volume == 60)
+    #expect(await player.playCount == 0)
+}
+
+@Test @MainActor func userPausingDuringFadeGetsVolumeBackAndStaysPaused() async throws {
+    let player = FalliblePlayer()
+    let (service, monitor, _) = try await startFalliblePlayer(player, fadeIn: 0.55)
+    defer { service.disable() }
+    try await waitForState(.pausedByFlowSound, in: service)
+    monitor.emit(.quiet)
+    let deadline = ContinuousClock.now + .seconds(2)
+    while await player.volume == 0, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
+    await player.userSetPlayback(.paused)
+    try await waitForState(.listening, in: service)
+    #expect(await player.volume == 60)
+    #expect(await player.state == .paused)
+    #expect(await player.playCount == 1)
+}
+
+@Test @MainActor func deliveredPauseWithLostAcknowledgementRestoresVolumeWithoutTakingPlaybackOwnership() async throws {
+    let player = FalliblePlayer(failure: .pauseAfterDelivery)
+    let (service, monitor, _) = try await startFalliblePlayer(player)
+    defer { service.disable() }
+    try await waitForState(.error(BoundedProcessRunner.Failure.timedOut.localizedDescription), in: service)
+    service.retry()
+    try await waitForState(.awaitingRecovery, in: service)
+    monitor.emit(.active)
+    try await waitForState(.listening, in: service)
+    #expect(await player.volume == 60)
+    #expect(await player.state == .paused)
+    #expect(await player.playCount == 0)
+}
+
+@Test @MainActor func volumeOnlyWhileOtherAudioIsActiveDoesNotImmediatelyDuckOrPlayAgain() async throws {
+    let player = FalliblePlayer(failure: .pause)
+    let (service, _, _) = try await startFalliblePlayer(player)
+    defer { service.disable() }
+    try await waitForState(.error(BoundedProcessRunner.Failure.timedOut.localizedDescription), in: service)
+    service.restoreVolumeOnly()
+    try await waitForState(.listening, in: service)
+    #expect(await player.volume == 60)
+    #expect(await player.state == .playing)
+    #expect(await player.playCount == 0)
 }

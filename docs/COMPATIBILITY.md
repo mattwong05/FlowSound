@@ -2,7 +2,15 @@
 
 This is an evidence record, not a blanket compatibility claim. Minimum deployment target remains macOS 15. Public packages contain Apple Silicon (arm64) and Intel (x86_64) slices. Compiler/SDK version, host OS, runtime OS, app signature and hardware evidence are distinct.
 
-## Current local evidence — 0.18.0, 2026-09-23
+## 0.18.1 development validation, 2026-12-05
+
+- macOS 27.2.1 (26B131), Apple Silicon, Xcode 27.2 with macOS 27.2 SDK. The local Control Center keyboard and audio logs identify the volume-key feedback source as `com.apple.controlcenter`. The previous build ducked during those events. After that same exclusion was applied to the previous build, fifteen further volume-up events produced no recorded duck. Physical keyboard testing with the new build is still pending.
+- All 90 Swift tests and 30 release safeguards passed. The universal 0.18.1 app contains arm64 and x86_64, and its ad-hoc signature passed strict verification. Five Apple Music scripts compiled against the installed Music dictionary.
+- Native settings and diagnostic previews passed in English and Simplified Chinese in light and dark mode. The preview verified exact numeric round trips, invalid input rejection, and the waiting-for-samples state with a simulated monitor.
+- Volume regressions use the production adapter logic with simulated player commands. Installed-player Automation and Accessibility authorization, external devices, and sleep/wake remain separate hardware checks.
+- Browser checks exercised ordered preferences, manual selection across reloads, keyboard dismissal, and desktop/mobile navigation at 375, 782 and 1280 px in light and dark appearances.
+
+## Earlier local evidence — 0.18.0, 2026-09-23
 
 - Host: macOS 26.6.2 on arm64.
 - Local toolchain: Xcode 27.0 (27A266a), Swift 6.4, macOS 27.0 SDK. The official download is built separately by GitHub Actions; consult its accompanying `BUILD_INFO.txt` for the published package's actual compiler, SDK and per-architecture metadata.
@@ -38,10 +46,10 @@ macOS 27 UI regression checks include the native Settings toolbar, sliders and n
 
 - Audio creation failures report a failed monitor, not successful listening. Retry is explicit after a terminal error.
 - Device/format/wake changes rebuild only FlowSound's private tap/aggregate, with a finite retry budget. No system output selection or device settings are changed.
-- Initial silence requires observed samples; missing samples are not silent PCM. Watched-only process-IO fallback is lower-confidence and cannot identify actual audible sound.
+- Confirm quiet through measured quiet PCM or successive complete process inventories showing that all monitored sources have stopped. Unknown or failed queries do not authorize playback. Watched-only process-IO activity remains lower-confidence.
 - Restore countdown pauses while monitoring is starting/recovering. A fresh observation is required after reconfiguration.
-- User intervention that can be observed relinquishes restore. Apple Events state checks and writes are not atomic across independent user actions. Netease has no exact volume readback and remains experimental.
-- Deactivate/Quit/player changes stop further commands and discard ownership. They do not resume a player or forcibly restore a partially changed volume. If a partial command failed, the user may need to adjust the old player's volume manually.
+- Observable user edits take priority over a captured volume. Independent user actions and Apple Events cannot be made fully atomic. Netease preserves volume by using only playback commands.
+- Deactivate, Quit and changing players cancel playback control. For official players, a bounded cleanup can return the original volume when ownership still matches. Missing permission, changed state or a stopped player may prevent recovery.
 - Missing permissions, menu changes, or stopped sample delivery must end in a readable diagnostic rather than an unbounded command or retry loop.
 
 ## Release gate

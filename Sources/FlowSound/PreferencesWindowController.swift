@@ -86,9 +86,9 @@ final class PreferencesWindowController: NSObject, NSToolbarDelegate, NSWindowDe
     private let recentSourcesDocumentView = FlippedDocumentView()
     private let adapterProfilesStack = NSStackView()
 
-    init(settingsStore: FlowSoundSettingsStore, service: FlowSoundService, activityMonitor: SimulatableAudioActivityMonitor) {
+    init(settingsStore: FlowSoundSettingsStore, diagnostics: StartupWindowController) {
         self.settingsStore = settingsStore
-        self.diagnosticsWindowController = StartupWindowController(service: service, activityMonitor: activityMonitor, settingsStore: settingsStore)
+        self.diagnosticsWindowController = diagnostics
         super.init()
     }
 
@@ -256,7 +256,7 @@ final class PreferencesWindowController: NSObject, NSToolbarDelegate, NSWindowDe
             localized("FlowSound gently pauses your music when another app needs your attention.", "其他应用发声时，FlowSound 会轻柔地暂停音乐。")))
         content.addArrangedSubview(makeSection(title: localized("Music", "音乐"), help: "", rows: [makeMusicPlayerRow()]))
         let experimental = makeSection(title: localized("Experimental integration", "实验性支持"),
-            help: localized("Netease needs Accessibility access. Volume restoration is approximate.", "网易云音乐需要辅助功能权限，恢复音量可能略有偏差。"),
+            help: localized("FlowSound uses Accessibility to pause and resume Netease at the volume you choose.", "FlowSound 通过辅助功能暂停和继续播放网易云音乐，并保留你设置的音量。"),
             rows: [makeAccessibilitySettingsRow()])
         experimentalSection = experimental
         content.addArrangedSubview(experimental)
@@ -619,7 +619,7 @@ final class PreferencesWindowController: NSObject, NSToolbarDelegate, NSWindowDe
         return flexibleRow(text, field)
     }
     @objc private func timingChanged(_ sender: SettingsTimingSlider) {
-        sender.numberField?.stringValue = String(format: "%.1f", sender.doubleValue)
+        sender.numberField?.stringValue = Self.format((sender.doubleValue * 10).rounded() / 10)
         markDraftChanged()
     }
     func controlTextDidChange(_ notification: Notification) {
@@ -632,11 +632,14 @@ final class PreferencesWindowController: NSObject, NSToolbarDelegate, NSWindowDe
     }
     private func synchronizeTimingSliders() {
         for case let slider as SettingsTimingSlider in timingSliders {
-            if let field = slider.numberField, let value = Double(field.stringValue) { slider.doubleValue = value }
+            if let field = slider.numberField, let value = Self.numericValue(field.stringValue) { slider.doubleValue = value }
         }
     }
     @objc private func settingsControlChanged() { markDraftChanged() }
-    private func markDraftChanged() { footerStatus.stringValue = localized("Changes apply when you save.", "修改将在保存后生效。") }
+    private func markDraftChanged() {
+        footerStatus.textColor = .secondaryLabelColor
+        footerStatus.stringValue = localized("Changes apply when you save.", "修改将在保存后生效。")
+    }
     @objc private func toggleProfiles(_ sender: NSButton) { profileSection?.isHidden = sender.state != .on; refreshTabDocumentHeights() }
 
     private func populateFields(settings draft: FlowSoundSettings? = nil) {
@@ -644,11 +647,9 @@ final class PreferencesWindowController: NSObject, NSToolbarDelegate, NSWindowDe
         selectLanguagePreference(settings.languagePreference)
         selectMusicPlayer(settings.controlledMusicPlayer)
         selectMonitoringMode(settings.monitoringMode)
-        activeThresholdField.stringValue = Self.format(settings.activeThreshold)
-        activeDurationField.stringValue = Self.format(settings.activeDuration)
-        quietDurationField.stringValue = Self.format(settings.quietDuration)
-        fadeOutDurationField.stringValue = Self.format(settings.fadeOutDuration)
-        fadeInDurationField.stringValue = Self.format(settings.fadeInDuration)
+        for (field, key, _) in numericFields {
+            field.stringValue = Self.format(settings[keyPath: key])
+        }
         watchedBundleIdentifiersTextView.string = settings.watchedBundleIdentifiers.joined(separator: "\n")
         excludedBundleIdentifiersTextView.string = settings.excludedBundleIdentifiers.joined(separator: "\n")
         let launchAtLoginState = LoginItemController.isEnabledOrPendingApproval
@@ -669,11 +670,20 @@ final class PreferencesWindowController: NSObject, NSToolbarDelegate, NSWindowDe
         settings.languagePreference = selectedLanguagePreference()
         settings.controlledMusicPlayer = selectedMusicPlayer()
         settings.monitoringMode = selectedMonitoringMode()
-        settings.activeThreshold = clampedDouble(activeThresholdField, fallback: settings.activeThreshold, range: 0.001...1.0)
-        settings.activeDuration = clampedDouble(activeDurationField, fallback: settings.activeDuration, range: 0.1...10.0)
-        settings.quietDuration = clampedDouble(quietDurationField, fallback: settings.quietDuration, range: 0.1...60.0)
-        settings.fadeOutDuration = clampedDouble(fadeOutDurationField, fallback: settings.fadeOutDuration, range: 0.1...30.0)
-        settings.fadeInDuration = clampedDouble(fadeInDurationField, fallback: settings.fadeInDuration, range: 0.1...30.0)
+        for (field, key, range) in numericFields {
+            guard field.stringValue != Self.format(settings[keyPath: key]) else { continue }
+            guard let value = Self.numericValue(field.stringValue), range.contains(value) else {
+                selectedTab = .timing
+                showSelectedTab(adjustWindow: true)
+                window?.makeFirstResponder(field)
+                field.selectText(nil)
+                let bounds = "\(Self.format(range.lowerBound))–\(Self.format(range.upperBound))"
+                footerStatus.textColor = .systemRed
+                footerStatus.stringValue = localized("Valid range: \(bounds).", "请输入 \(bounds) 范围内的数值。")
+                return
+            }
+            settings[keyPath: key] = value
+        }
         settings.watchedBundleIdentifiers = FlowSoundSettings.validWatchedBundleIdentifiers(
             FlowSoundSettings.bundleIdentifiers(fromText: watchedBundleIdentifiersTextView.string)
         )
@@ -983,13 +993,13 @@ final class PreferencesWindowController: NSObject, NSToolbarDelegate, NSWindowDe
 
     private func currentStatus(for source: RecentAudioSource) -> RecentAudioSourceStatus {
         let bundleIdentifier = source.bundleIdentifier
-        let watched = Set(FlowSoundSettings.expandedWatchedBundleIdentifiers(
-            FlowSoundSettings.bundleIdentifiers(fromText: watchedBundleIdentifiersTextView.string)
-        ))
-        let excluded = Set(FlowSoundSettings.validExcludedBundleIdentifiers(
-            FlowSoundSettings.bundleIdentifiers(fromText: excludedBundleIdentifiersTextView.string)
-        ))
-        let selectedMusic = Set(selectedMusicPlayer().bundleIdentifiers)
+        var draft = settingsStore.settings
+        draft.controlledMusicPlayer = selectedMusicPlayer()
+        draft.watchedBundleIdentifiers = FlowSoundSettings.bundleIdentifiers(fromText: watchedBundleIdentifiersTextView.string)
+        draft.excludedBundleIdentifiers = FlowSoundSettings.bundleIdentifiers(fromText: excludedBundleIdentifiersTextView.string)
+        let watched = FlowSoundSettings.effectiveWatchedBundleIdentifiers(for: draft)
+        let excluded = FlowSoundSettings.effectiveExcludedBundleIdentifiers(for: draft)
+        let selectedMusic = draft.controlledMusicPlayer.bundleIdentifiers
 
         if selectedMusic.contains(bundleIdentifier) {
             return .selectedMusicApp
@@ -1038,15 +1048,27 @@ final class PreferencesWindowController: NSObject, NSToolbarDelegate, NSWindowDe
         }
     }
 
-    private func clampedDouble(_ field: NSTextField, fallback: Double, range: ClosedRange<Double>) -> Double {
-        guard let value = Double(field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)) else {
-            return fallback
-        }
-        return min(range.upperBound, max(range.lowerBound, value))
+    private var numericFields: [(NSTextField, WritableKeyPath<FlowSoundSettings, Double>, ClosedRange<Double>)] {
+        [
+            (activeThresholdField, \.activeThreshold, 0.001...1),
+            (activeDurationField, \.activeDuration, 0.1...10),
+            (quietDurationField, \.quietDuration, 0.1...60),
+            (fadeOutDurationField, \.fadeOutDuration, 0.1...30),
+            (fadeInDurationField, \.fadeInDuration, 0.1...30)
+        ]
     }
 
-    private static func format(_ value: Double) -> String {
-        String(format: "%.3g", value)
+    static func numericValue(_ input: String, locale: Locale = .current) -> Double? {
+        let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: locale.decimalSeparator ?? ".", with: ".")
+        guard let value = Double(text), value.isFinite else { return nil }
+        return value
+    }
+
+    static func format(_ value: Double, locale: Locale = .current) -> String {
+        let exact = String(value)
+        let trimmed = exact.hasSuffix(".0") ? String(exact.dropLast(2)) : exact
+        return trimmed.replacingOccurrences(of: ".", with: locale.decimalSeparator ?? ".")
     }
 
     private func configureBundleIdentifierTextView(_ textView: NSTextView) {

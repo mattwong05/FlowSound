@@ -199,7 +199,7 @@ final class StartupWindowController: NSObject, NSWindowDelegate {
         case .listening:
             symbol = "waveform"
             statusColor = .controlAccentColor
-        case .ducking, .pausedByFlowSound, .restoring:
+        case .ducking, .pausedByFlowSound, .awaitingRecovery, .restoring:
             symbol = "music.note"
             statusColor = .controlAccentColor
         }
@@ -220,11 +220,19 @@ final class StartupWindowController: NSObject, NSWindowDelegate {
             ? (AXIsProcessTrusted() ? .permissionAllowed : .permissionNotAllowed) : .permissionNotNeeded
         accessibilityLabel.stringValue = FlowSoundStrings.text(accessibility)
         accessibilityButton?.isHidden = settings.controlledMusicPlayer != .neteaseCloudMusic
-        signalLabel.stringValue = service.monitorStatus == .running
-            ? FlowSoundStrings.text(service.lastActivity == .active ? .diagnosticSignalActive : .diagnosticSignalQuiet)
-            : FlowSoundStrings.text(.notVerified)
+        if service.monitorStatus == .running, let observation = service.lastActivity {
+            signalLabel.stringValue = FlowSoundStrings.text(observation == .active ? .diagnosticSignalActive : .diagnosticSignalQuiet)
+        } else {
+            switch service.monitorStatus {
+            case .stopped: signalLabel.stringValue = FlowSoundStrings.text(.monitorStopped)
+            case .failed: signalLabel.stringValue = FlowSoundStrings.text(.notVerified)
+            case .starting, .running, .recovering: signalLabel.stringValue = FlowSoundStrings.text(.awaitingSamples)
+            }
+        }
         if let deadline = service.restoreDeadline {
             restoreLabel.stringValue = FlowSoundStrings.text(.restoreCountdown(max(0, Int(ceil(deadline.timeIntervalSinceNow)))))
+        } else if let volume = service.pendingRestoreVolume {
+            restoreLabel.stringValue = FlowSoundStrings.text(.pendingVolume(volume))
         } else {
             restoreLabel.stringValue = FlowSoundStrings.text(.restoreNotScheduled)
         }

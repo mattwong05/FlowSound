@@ -95,6 +95,7 @@ struct FlowSoundSettings: Sendable, Equatable {
             "com.flowsound.FlowSound",
             "com.apple.usernoted",
             "com.apple.notificationcenterui",
+            volumeFeedbackBundleIdentifier,
             "systemsoundserverd"
         ],
         activeThreshold: 0.02,
@@ -111,6 +112,7 @@ struct FlowSoundSettings: Sendable, Equatable {
         "com.apple.WebKit.Networking",
         "com.apple.SafariPlatformSupport.Helper"
     ]
+    static let volumeFeedbackBundleIdentifier = "com.apple.controlcenter"
 
     static let knownSystemAudioProcessIdentifiers = [
         "systemsoundserverd"
@@ -155,6 +157,10 @@ struct FlowSoundSettings: Sendable, Equatable {
 
     static func effectiveExcludedBundleIdentifiers(for settings: FlowSoundSettings, appBundleIdentifier: String? = Bundle.main.bundleIdentifier) -> [String] {
         var identifiers = validExcludedBundleIdentifiers(settings.excludedBundleIdentifiers)
+        if identifiers.contains("com.apple.Safari") {
+            // This helper is private to Safari. WebKit's generic helpers can serve other apps.
+            identifiers.append("com.apple.SafariPlatformSupport.Helper")
+        }
         identifiers.append(contentsOf: settings.controlledMusicPlayer.bundleIdentifiers)
         if let appBundleIdentifier {
             identifiers.append(appBundleIdentifier)
@@ -164,7 +170,8 @@ struct FlowSoundSettings: Sendable, Equatable {
 
     static func effectiveWatchedBundleIdentifiers(for settings: FlowSoundSettings, appBundleIdentifier: String? = Bundle.main.bundleIdentifier) -> [String] {
         let excluded = Set(effectiveExcludedBundleIdentifiers(for: settings, appBundleIdentifier: appBundleIdentifier))
-        return expandedWatchedBundleIdentifiers(settings.watchedBundleIdentifiers)
+        let watched = validWatchedBundleIdentifiers(settings.watchedBundleIdentifiers).filter { !excluded.contains($0) }
+        return expandedWatchedBundleIdentifiers(watched)
             .filter { !excluded.contains($0) }
     }
 
@@ -228,7 +235,7 @@ final class FlowSoundSettingsStore {
     }
 
     private enum Schema {
-        static let currentVersion = 1
+        static let currentVersion = 2
         static let previousActiveDuration = 0.5
         static let previousQuietDuration = 5.0
         static let previousFadeOutDuration = 3.0
@@ -237,8 +244,8 @@ final class FlowSoundSettingsStore {
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
-        registerDefaults()
         migrateDefaultsIfNeeded()
+        registerDefaults()
     }
 
     var settings: FlowSoundSettings {
@@ -294,7 +301,6 @@ final class FlowSoundSettingsStore {
             Key.controlledMusicPlayer: FlowSoundSettings.defaults.controlledMusicPlayer.rawValue,
             Key.monitoringMode: FlowSoundSettings.defaults.monitoringMode.rawValue,
             Key.watchedBundleIdentifiers: FlowSoundSettings.defaults.watchedBundleIdentifiers,
-            Key.excludedBundleIdentifiers: FlowSoundSettings.defaults.excludedBundleIdentifiers,
             Key.activeThreshold: FlowSoundSettings.defaults.activeThreshold,
             Key.activeDuration: FlowSoundSettings.defaults.activeDuration,
             Key.quietDuration: FlowSoundSettings.defaults.quietDuration,
@@ -304,8 +310,27 @@ final class FlowSoundSettingsStore {
     }
 
     private func migrateDefaultsIfNeeded() {
-        guard defaults.integer(forKey: Key.settingsSchemaVersion) < Schema.currentVersion else { return }
+        let version = defaults.integer(forKey: Key.settingsSchemaVersion)
+        guard version < Schema.currentVersion else { return }
+        if version < 1 { migrateTimingDefaults() }
 
+        // Explicitly watching Control Center or choosing an empty ignore list takes precedence.
+        let controlCenter = FlowSoundSettings.volumeFeedbackBundleIdentifier
+        let watchesControlCenter = defaults.stringArray(forKey: Key.watchedBundleIdentifiers)?.contains(controlCenter) == true
+        if var excluded = defaults.stringArray(forKey: Key.excludedBundleIdentifiers) {
+            if !excluded.isEmpty, !excluded.contains(controlCenter), !watchesControlCenter {
+                excluded.append(controlCenter)
+                defaults.set(excluded, forKey: Key.excludedBundleIdentifiers)
+            }
+        } else if watchesControlCenter {
+            // A saved watch rule with inherited exclusions also survives the new default.
+            defaults.set(FlowSoundSettings.defaults.excludedBundleIdentifiers.filter { $0 != controlCenter },
+                         forKey: Key.excludedBundleIdentifiers)
+        }
+        defaults.set(Schema.currentVersion, forKey: Key.settingsSchemaVersion)
+    }
+
+    private func migrateTimingDefaults() {
         replaceIfOldDefault(
             key: Key.activeDuration,
             oldValue: Schema.previousActiveDuration,
@@ -326,7 +351,6 @@ final class FlowSoundSettingsStore {
             oldValue: Schema.previousFadeInDuration,
             newValue: FlowSoundSettings.defaults.fadeInDuration
         )
-        defaults.set(Schema.currentVersion, forKey: Key.settingsSchemaVersion)
     }
 
     private func replaceIfOldDefault(key: String, oldValue: Double, newValue: Double) {

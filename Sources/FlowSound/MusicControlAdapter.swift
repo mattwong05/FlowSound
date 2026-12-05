@@ -5,15 +5,17 @@ protocol MusicControlAdapter: Sendable {
     var descriptor: MusicControlAdapterDescriptor { get }
     var playerName: String { get }
     func playbackState() async throws -> MusicPlaybackState
-    func duck(settings: FlowSoundSettings) async throws -> MusicRestoreTarget?
-    func restore(_ target: MusicRestoreTarget, settings: FlowSoundSettings) async throws
+    func duck(settings: FlowSoundSettings, previous: MusicControlProgress?, report: MusicProgressHandler) async throws -> Bool
+    func restore(_ progress: MusicControlProgress, settings: FlowSoundSettings, report: MusicProgressHandler) async throws
     func play() async throws
     func pause() async throws
     func instanceIdentifier() async -> Int32?
-    func mayRestore(_ target: MusicRestoreTarget) async throws -> Bool
+    func bound(to instance: Int32) -> any MusicControlAdapter
 }
 
 extension MusicControlAdapter {
+    func bound(to instance: Int32) -> any MusicControlAdapter { self }
+
     func instanceIdentifier() async -> Int32? {
         await MainActor.run {
             descriptor.bundleIdentifiers.lazy.flatMap {
@@ -21,15 +23,146 @@ extension MusicControlAdapter {
             }.first?.processIdentifier
         }
     }
+}
 
-    func mayRestore(_ target: MusicRestoreTarget) async throws -> Bool {
-        try await playbackState() == .paused
-    }
+typealias MusicProgressHandler = @MainActor @Sendable (MusicControlProgress) -> Void
+
+enum MusicControlPhase: Sendable { case attenuating, paused, startingPlayback, resuming }
+
+struct MusicControlProgress: Sendable {
+    var target: MusicRestoreTarget
+    var expectedVolume: Int? = nil
+    // A timed out or cancelled Apple Event may already have changed the slider.
+    var attemptedVolume: Int? = nil
+    var phase: MusicControlPhase
+
+    func owns(volume: Int) -> Bool { volume == expectedVolume || volume == attemptedVolume }
 }
 
 protocol AbsoluteVolumeMusicControlAdapter: MusicControlAdapter {
     func currentVolume() async throws -> Int
-    func setVolume(_ volume: Int) async throws
+    func writeVolume(_ volume: Int, ifCurrent expected: Int, requiringPlayback: MusicPlaybackState?) async throws
+}
+
+extension AbsoluteVolumeMusicControlAdapter {
+    func duck(settings: FlowSoundSettings, previous: MusicControlProgress?, report: MusicProgressHandler) async throws -> Bool {
+        var state = try await playbackState()
+        if previous?.phase == .startingPlayback, state == .paused {
+            state = try await waitForPlayback(from: state)
+        }
+        if previous?.phase == .paused {
+            guard state == .paused, try await currentVolume() == 0 else { throw MusicControlAdapterError.userIntervened }
+            return true
+        }
+        guard state == .playing else {
+            if previous != nil { throw MusicControlAdapterError.userIntervened }
+            return false
+        }
+        let volume = try await currentVolume()
+        // A second interruption inherits our original target only while the slider
+        // still matches a write we made. Otherwise the user chose a new baseline.
+        let target = previous.flatMap { $0.owns(volume: volume) ? $0.target : nil } ?? .absoluteVolume(volume)
+        let progress = MusicControlProgress(target: target, expectedVolume: volume, phase: .attenuating)
+        await report(progress)
+        var atZero = try await fade(from: volume, to: 0, duration: settings.fadeOutDuration, progress: progress, report: report)
+        try Task.checkCancellation()
+        try await pause()
+        atZero.phase = .paused
+        await report(atZero)
+        return true
+    }
+
+    func restore(_ progress: MusicControlProgress, settings: FlowSoundSettings, report: MusicProgressHandler) async throws {
+        guard case .absoluteVolume(let original) = progress.target else { throw MusicControlAdapterError.userIntervened }
+        var progress = progress
+        if progress.phase == .paused {
+            try Task.checkCancellation()
+            do {
+                try await play()  // The command checks paused state and zero volume at the player.
+            } catch MusicControlAdapterError.userIntervened {
+                throw MusicControlAdapterError.userIntervened
+            } catch {
+                // Delivery is uncertain. A retry may restore the slider, but never sends play twice.
+                progress.phase = .startingPlayback
+                await report(progress)
+                throw error
+            }
+            progress.phase = .startingPlayback
+            await report(progress)
+        }
+        var state = try await playbackState()
+        if progress.phase == .startingPlayback {
+            state = try await waitForPlayback(from: state)
+            if state == .playing {
+                progress.phase = .resuming
+                await report(progress)
+            }
+        }
+        if state == .paused {
+            try await restoreVolumeOnly(progress)
+            return
+        }
+        guard state == .playing else { throw MusicControlAdapterError.userIntervened }
+        let actual = try await currentVolume()
+        guard progress.owns(volume: actual) else { throw MusicControlAdapterError.userIntervened }
+        _ = try await fade(from: actual, to: original, duration: settings.fadeInDuration, progress: progress, report: report)
+    }
+
+    private func waitForPlayback(from initialState: MusicPlaybackState) async throws -> MusicPlaybackState {
+        var state = initialState
+        let deadline = ContinuousClock.now + .seconds(1)
+        while state == .paused, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(40))
+            state = try await playbackState()
+        }
+        return state
+    }
+
+    func restoreVolumeOnly(_ progress: MusicControlProgress) async throws {
+        guard case .absoluteVolume(let original) = progress.target else { return }
+        let actual = try await currentVolume()
+        guard progress.owns(volume: actual) else { throw MusicControlAdapterError.userIntervened }
+        if actual != original { try await writeVolume(original, ifCurrent: actual, requiringPlayback: nil) }
+    }
+
+    private func fade(from start: Int, to end: Int, duration: TimeInterval, progress: MusicControlProgress,
+                      report: MusicProgressHandler) async throws -> MusicControlProgress {
+        var progress = progress
+        progress.expectedVolume = start
+        progress.attemptedVolume = nil
+        guard start != end else { return progress }
+        let startTime = ContinuousClock.now
+        let steps = max(1, Int(duration / FlowSoundConstants.fadeStepDuration))
+        var index = 1
+        while index <= steps {
+            try Task.checkCancellation()
+            let previous = progress.expectedVolume ?? start
+            let value = start + Int((Double(end - start) * Double(index) / Double(steps)).rounded())
+            if value != previous {
+                progress.attemptedVolume = value
+                await report(progress)
+                try Task.checkCancellation()
+                do {
+                    try await writeVolume(value, ifCurrent: previous, requiringPlayback: .playing)
+                } catch MusicControlAdapterError.userIntervened {
+                    // The compare-and-set declined this write; its proposed value is the user's.
+                    progress.attemptedVolume = nil
+                    await report(progress)
+                    throw MusicControlAdapterError.userIntervened
+                }
+                progress.expectedVolume = value
+                progress.attemptedVolume = nil
+                await report(progress)
+            }
+            if index == steps { break }
+            let interval = duration / Double(steps)
+            try await ContinuousClock().sleep(until: startTime + .seconds(interval * Double(index)))
+            let elapsed = startTime.duration(to: .now).components
+            let seconds = Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18
+            index = min(steps, max(index + 1, Int(seconds / interval) + 1))
+        }
+        return progress
+    }
 }
 
 struct MusicControlAdapterDescriptor: Sendable, Equatable {
@@ -66,7 +199,7 @@ enum MusicVolumeControlCapability: String, Sendable, Equatable {
 
 enum MusicRestoreTarget: Sendable, Equatable {
     case absoluteVolume(Int)
-    case relativeSteps(Int)
+    case playbackOnly
 }
 
 enum MusicPlaybackState: Sendable, Equatable {
@@ -110,8 +243,16 @@ enum MusicControlAdapterFactory {
 struct AppleScriptMusicControlAdapter: AbsoluteVolumeMusicControlAdapter {
     let player: ControlledMusicPlayer
 
+    private var requiredInstance: Int32?
+
     init(player: ControlledMusicPlayer = .appleMusic) {
         self.player = player
+    }
+
+    func bound(to instance: Int32) -> any MusicControlAdapter {
+        var copy = self
+        copy.requiredInstance = instance
+        return copy
     }
 
     var descriptor: MusicControlAdapterDescriptor {
@@ -144,48 +285,17 @@ struct AppleScriptMusicControlAdapter: AbsoluteVolumeMusicControlAdapter {
         return max(0, min(100, volume))
     }
 
-    func setVolume(_ volume: Int) async throws {
-        let clampedVolume = max(0, min(100, volume))
+    func writeVolume(_ volume: Int, ifCurrent expected: Int, requiringPlayback: MusicPlaybackState?) async throws {
+        let playbackGuard = requiringPlayback == .playing
+            ? #"if (player state as string) is not "playing" then return "intervened""# : ""
         _ = try await runAppleScript("""
         if application "\(player.appleScriptApplicationName)" is not running then return "intervened"
         tell application "\(player.appleScriptApplicationName)"
-            set sound volume to \(clampedVolume)
+            \(playbackGuard)
+            if sound volume is not \(expected) then return "intervened"
+            set sound volume to \(max(0, min(100, volume)))
         end tell
         """)
-    }
-
-    func duck(settings: FlowSoundSettings) async throws -> MusicRestoreTarget? {
-        let playbackState = try await playbackState()
-        guard playbackState == .playing else {
-            return nil
-        }
-        let currentVolume = try await currentVolume()
-        try await fadeVolume(from: currentVolume, to: 0, duration: settings.fadeOutDuration)
-        try Task.checkCancellation()
-        guard try await self.playbackState() == .playing, try await self.currentVolume() == 0 else {
-            throw MusicControlAdapterError.userIntervened
-        }
-        try await pause()
-        return .absoluteVolume(currentVolume)
-    }
-
-    func restore(_ target: MusicRestoreTarget, settings: FlowSoundSettings) async throws {
-        guard case .absoluteVolume(let volume) = target else {
-            throw MusicControlAdapterError.commandFailed(
-                playerName: playerName,
-                message: "Unsupported restore target for absolute-volume adapter."
-            )
-        }
-        guard try await mayRestore(target) else { throw MusicControlAdapterError.userIntervened }
-        try Task.checkCancellation()
-        try await play()
-        try Task.checkCancellation()
-        try await fadeVolume(from: 0, to: volume, duration: settings.fadeInDuration)
-    }
-
-    func mayRestore(_ target: MusicRestoreTarget) async throws -> Bool {
-        guard try await playbackState() == .paused else { return false }
-        return try await currentVolume() == 0
     }
 
     func playbackState() async throws -> MusicPlaybackState {
@@ -228,34 +338,12 @@ struct AppleScriptMusicControlAdapter: AbsoluteVolumeMusicControlAdapter {
         """)
     }
 
-    private func fadeVolume(from start: Int, to end: Int, duration: TimeInterval) async throws {
-        try Task.checkCancellation()
-        let steps = max(1, Int(duration / FlowSoundConstants.fadeStepDuration))
-        // One child per fade, instead of one process per volume step. Detect user changes
-        // before each write and give up ownership instead of overwriting them.
-        let result = try await MusicAutomationScript.run("""
-        if application "\(player.appleScriptApplicationName)" is not running then return "intervened"
-        tell application "\(player.appleScriptApplicationName)"
-            set previousVolume to \(start)
-            repeat with stepIndex from 1 to \(steps)
-                if (player state as string) is not "playing" then return "intervened"
-                if (sound volume) is not previousVolume then return "intervened"
-                set nextVolume to round (\(start) + (\(end - start) * stepIndex / \(steps)))
-                if nextVolume is not previousVolume then set sound volume to nextVolume
-                set previousVolume to nextVolume
-                delay \(max(0.001, duration / Double(steps)))
-            end repeat
-        end tell
-        return "completed"
-        """, timeout: duration + 5)
-        try Task.checkCancellation()
-        guard result == "completed" else { throw MusicControlAdapterError.userIntervened }
-    }
-
     private func runAppleScript(_ source: String) async throws -> String {
         try Task.checkCancellation()
+        if let requiredInstance, await instanceIdentifier() != requiredInstance {
+            throw MusicControlAdapterError.userIntervened
+        }
         let result = try await MusicAutomationScript.run(source)
-        try Task.checkCancellation()
         guard result != "intervened" else { throw MusicControlAdapterError.userIntervened }
         return result
     }
@@ -263,27 +351,21 @@ struct AppleScriptMusicControlAdapter: AbsoluteVolumeMusicControlAdapter {
 }
 
 struct NeteaseCloudMusicControlAdapter: MusicControlAdapter {
-    private enum MenuItem {
-        static let playPause = 1
-        static let increaseVolume = 4
-        static let decreaseVolume = 5
-    }
+    private let runCommand: @Sendable (NeteaseScriptCommand) async throws -> String
 
-    private let processName = "NeteaseMusic"
-    private let bundleIdentifier = "com.netease.163music"
-    private let silenceThreshold = 0.0008
-    private let requiredSilentChecks = 3
-    private let maxFadeOutSteps = 24
+    init(runCommand: @escaping @Sendable (NeteaseScriptCommand) async throws -> String = MusicAutomationScript.runNetease) {
+        self.runCommand = runCommand
+    }
 
     var descriptor: MusicControlAdapterDescriptor {
         MusicControlAdapterDescriptor(
             id: ControlledMusicPlayer.neteaseCloudMusic.rawValue,
             displayName: ControlledMusicPlayer.neteaseCloudMusic.displayName,
             supportLevel: .experimental,
-            bundleIdentifiers: [bundleIdentifier],
+            bundleIdentifiers: ControlledMusicPlayer.neteaseCloudMusic.bundleIdentifiers,
             capabilities: MusicAdapterCapabilities(
                 playbackState: .menuState,
-                volumeControl: .relativeStep
+                volumeControl: .unavailable
             )
         )
     }
@@ -297,71 +379,24 @@ struct NeteaseCloudMusicControlAdapter: MusicControlAdapter {
         return Self.playbackState(forMenuItemTitle: title)
     }
 
-    func duck(settings: FlowSoundSettings) async throws -> MusicRestoreTarget? {
-        guard try await playbackState() == .playing else {
-            return nil
+    func duck(settings: FlowSoundSettings, previous: MusicControlProgress?, report: MusicProgressHandler) async throws -> Bool {
+        let state = try await playbackState()
+        if previous?.phase == .paused {
+            return state == .paused
         }
-
-        let probe = NeteaseAudioOutputProbe(bundleIdentifier: bundleIdentifier)
-        defer { probe.stop() }
-        try await probe.start()
-        let firstSampleDeadline = ContinuousClock.now + .seconds(2)
-        while !probe.metrics().isFresh(maxAge: 0.5) {
-            guard ContinuousClock.now < firstSampleDeadline else {
-                throw MusicControlAdapterError.commandFailed(playerName: playerName, message: "No fresh audio samples from the player.")
-            }
-            try await Task.sleep(for: .milliseconds(50))
-        }
-
-        var lastSampleAt: TimeInterval?
-        var steps = 0
-        var silentChecks = 0
-        for step in 1...maxFadeOutSteps {
-            try Task.checkCancellation()
-            _ = try await runMenuCommand(.decreaseVolume)
-            steps = step
-            try await Task.sleep(for: .seconds(max(0.15, settings.fadeOutDuration / Double(maxFadeOutSteps))))
-            let metrics = probe.metrics()
-            guard metrics.isFresh(maxAge: 0.5), metrics.sampledAt != lastSampleAt else {
-                throw MusicControlAdapterError.commandFailed(playerName: playerName, message: "Player audio samples stopped arriving; automatic control stopped.")
-            }
-            lastSampleAt = metrics.sampledAt
-            if metrics.rms < silenceThreshold && metrics.peak < silenceThreshold * 4 {
-                silentChecks += 1
-            } else {
-                silentChecks = 0
-            }
-            if silentChecks >= requiredSilentChecks {
-                break
-            }
-        }
-
+        guard state == .playing else { return false }
+        // The Controls menu can toggle playback but cannot report the slider position.
+        // Keeping the slider untouched also preserves mute and manual volume changes.
         try await pause()
-        return .relativeSteps(steps)
+        await report(MusicControlProgress(target: .playbackOnly, phase: .paused))
+        return true
     }
 
-    func restore(_ target: MusicRestoreTarget, settings: FlowSoundSettings) async throws {
-        guard case .relativeSteps(let steps) = target else {
-            throw MusicControlAdapterError.commandFailed(
-                playerName: playerName,
-                message: "Unsupported restore target for relative-step adapter."
-            )
-        }
-
-        guard try await mayRestore(target) else { throw MusicControlAdapterError.userIntervened }
-        try Task.checkCancellation()
+    func restore(_ progress: MusicControlProgress, settings: FlowSoundSettings, report: MusicProgressHandler) async throws {
+        guard progress.target == .playbackOnly, progress.phase == .paused,
+              try await playbackState() == .paused else { throw MusicControlAdapterError.userIntervened }
         try await play()
-        let restoreSteps = Self.restoreStepCount(forFadeOutSteps: steps)
-        let stepDelay = max(0.12, settings.fadeInDuration / Double(max(restoreSteps, 1)))
-        for _ in 0..<restoreSteps {
-            try Task.checkCancellation()
-            _ = try await runMenuCommand(.increaseVolume)
-            try await Task.sleep(for: .seconds(stepDelay))
-        }
-    }
-
-    static func restoreStepCount(forFadeOutSteps steps: Int) -> Int {
-        steps <= 2 ? steps : max(0, steps - 2)
+        await report(MusicControlProgress(target: .playbackOnly, phase: .resuming))
     }
 
     static func playbackState(forMenuItemTitle title: String) -> MusicPlaybackState {
@@ -384,9 +419,11 @@ struct NeteaseCloudMusicControlAdapter: MusicControlAdapter {
     private func runMenuCommand(_ command: NeteaseScriptCommand) async throws -> String {
         do {
             try Task.checkCancellation()
-            let result = try await MusicAutomationScript.runNetease(command)
-            try Task.checkCancellation()
+            let result = try await runCommand(command)
             guard result != "intervened" else { throw MusicControlAdapterError.userIntervened }
+            // A confirmed menu click belongs to the outgoing operation even if new
+            // audio cancels it. Its successor needs the acknowledgement to re-pause.
+            if command == .playbackState { try Task.checkCancellation() }
             return result
         } catch is CancellationError {
             throw CancellationError()
@@ -408,8 +445,8 @@ struct NeteaseCloudMusicControlAdapter: MusicControlAdapter {
 }
 
 /// The helper accepts only these fixed commands, never caller-provided AppleScript.
-enum NeteaseScriptCommand: String {
-    case playbackState, play, pause, increaseVolume, decreaseVolume
+enum NeteaseScriptCommand: String, Sendable {
+    case playbackState, play, pause
 
     var source: String {
         let missing = self == .playbackState ? "stopped" : "intervened"
@@ -418,11 +455,10 @@ enum NeteaseScriptCommand: String {
             action = "return name of menu item 1 of controlsMenu"
         } else {
             let expected = self == .play ? ["Play", "播放"] : ["Pause", "暂停"]
-            let index = self == .increaseVolume ? 4 : (self == .decreaseVolume ? 5 : 1)
             action = """
             set playbackTitle to name of menu item 1 of controlsMenu
             if playbackTitle is not "\(expected[0])" and playbackTitle is not "\(expected[1])" then return "intervened"
-            click menu item \(index) of controlsMenu
+            click menu item 1 of controlsMenu
             return "completed"
             """
         }

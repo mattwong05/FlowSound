@@ -71,6 +71,9 @@ enum FlowSoundStrings {
         case diagnosticSignal
         case diagnosticSignalActive
         case diagnosticSignalQuiet
+        case awaitingSamples
+        case pendingVolume(Int)
+        case restoreVolumeOnly(String, Int)
         case diagnosticMixHelp
         case permissionAllowed
         case permissionNotAllowed
@@ -230,6 +233,9 @@ enum FlowSoundStrings {
             "Detection signal"
         case .diagnosticSignalActive:
             "Active audio signal"
+        case .awaitingSamples: "Waiting for audio samples"
+        case .pendingVolume(let volume): "Original volume: \(volume)%. Volume recovery is available in the menu bar."
+        case .restoreVolumeOnly(let player, let volume): "Restore \(player) volume to \(volume)%"
         case .diagnosticSignalQuiet:
             "Quiet signal"
         case .diagnosticMixHelp:
@@ -245,7 +251,7 @@ enum FlowSoundStrings {
         case .openAutomationSettings:
             "Automation Settings"
         case .retryService:
-            "Retry Monitoring"
+            "Retry"
         case .advancedDiagnostics:
             "Advanced Diagnostics"
         case .simulationHelp:
@@ -316,19 +322,19 @@ enum FlowSoundStrings {
         case .neteaseAccessHelp:
             "Netease Cloud Music needs Accessibility permission because FlowSound controls its Controls menu. Open System Settings > Privacy & Security > Accessibility and allow FlowSound. After updating FlowSound, remove and re-add FlowSound if control still fails."
         case .neteaseVolumeHelp:
-            "Netease volume restore is approximate. The app exposes relative menu steps, usually about 5%, not an exact readable volume."
+            "FlowSound pauses and resumes Netease with its volume setting intact, including mute."
         case .openAccessibilitySettings:
             "Open Accessibility Settings"
         case .audioMonitoring:
             "Audio monitoring"
         case .audioMonitoringHelp:
-            "Default: watch every app except FlowSound, notifications, and the selected music app."
+            "FlowSound ignores its own audio, the selected player, notifications and system volume feedback by default."
         case .automationUnavailable(let message):
             "Could not update launch at login: \(message)"
         case .deactivated:
             "Deactivated"
         case .ducking(let player):
-            "Ducking \(player)"
+            "Pausing \(player)"
         case .excludedApps:
             "Excluded apps"
         case .excludedAppsHelp:
@@ -488,6 +494,9 @@ enum FlowSoundStrings {
             "检测信号"
         case .diagnosticSignalActive:
             "有声信号"
+        case .awaitingSamples: "等待音频采样"
+        case .pendingVolume(let volume): "原音量为 \(volume)%，可在菜单栏中恢复音量。"
+        case .restoreVolumeOnly(let player, let volume): "将 \(player) 音量恢复到 \(volume)%"
         case .diagnosticSignalQuiet:
             "安静信号"
         case .diagnosticMixHelp:
@@ -503,7 +512,7 @@ enum FlowSoundStrings {
         case .openAutomationSettings:
             "自动化设置"
         case .retryService:
-            "重试监听"
+            "重试"
         case .advancedDiagnostics:
             "高级诊断"
         case .simulationHelp:
@@ -574,19 +583,19 @@ enum FlowSoundStrings {
         case .neteaseAccessHelp:
             "网易云音乐需要无障碍权限，因为 FlowSound 需要点击它的“控制”菜单。请在“系统设置 > 隐私与安全性 > 辅助功能”中允许 FlowSound。更新 FlowSound 后如果仍然控制失败，请删除后重新添加 FlowSound。"
         case .neteaseVolumeHelp:
-            "网易云音量恢复只能近似。它只暴露相对菜单步进，通常约 5%，不是可读取的精确音量。"
+            "FlowSound 暂停和继续播放网易云音乐时会保留音量和静音设置。"
         case .openAccessibilitySettings:
             "打开无障碍设置"
         case .audioMonitoring:
             "音频监听"
         case .audioMonitoringHelp:
-            "默认监听所有 App，但排除 FlowSound、通知和当前音乐 App。"
+            "默认忽略 FlowSound、当前播放器、系统通知和音量键提示音。"
         case .automationUnavailable(let message):
             "无法更新开机自启：\(message)"
         case .deactivated:
             "已停用"
         case .ducking(let player):
-            "正在淡出 \(player)"
+            "正在暂停 \(player)"
         case .excludedApps:
             "忽略的 App"
         case .excludedAppsHelp:

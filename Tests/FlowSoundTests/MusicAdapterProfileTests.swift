@@ -9,8 +9,38 @@ import Testing
     #expect(profile?.displayName == "Netease Cloud Music")
     #expect(profile?.supportLevel == .experimental)
     #expect(profile?.playbackStateCapability == .menuState)
-    #expect(profile?.volumeControlCapability == .relativeStep)
+    #expect(profile?.volumeControlCapability == .unavailable)
     #expect(profile?.bundleIdentifiers == ["com.netease.163music"])
+}
+
+@MainActor
+@Test func importedAndLegacyProfilesUseCommunitySupportAndPreserveBuiltInProfiles() throws {
+    let suiteName = "MusicAdapterProfileTests.\(UUID().uuidString)"
+    let defaults = UserDefaults(suiteName: suiteName)!
+    defer { defaults.removePersistentDomain(forName: suiteName) }
+    let store = MusicAdapterProfileStore(defaults: defaults)
+    let bundled = try #require(MusicAdapterProfileStore.bundledProfiles.first)
+    var imported = bundled
+    imported.id = "community.example"
+    imported.displayName = "My Player"
+    imported.supportLevel = .official
+    var collision = bundled
+    collision.displayName = "Replacement"
+    defaults.set(try JSONEncoder().encode([imported, collision]), forKey: "communityAdapterProfiles")
+    #expect(store.profiles.first { $0.id == imported.id }?.supportLevel == .community)
+    #expect(store.profiles.filter { $0.id == bundled.id } == [bundled])
+
+    let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: file) }
+    imported.supportLevel = .experimental
+    try store.exportProfile(imported, to: file)
+    try store.importProfile(from: file)
+    #expect(store.profiles.filter { $0.id == imported.id }.map(\.supportLevel) == [.community])
+    try store.exportProfile(collision, to: file)
+    #expect(throws: MusicAdapterProfileError.self) { try store.importProfile(from: file) }
+    try store.exportProfile(bundled, to: file)
+    try store.importProfile(from: file)
+    #expect(store.profiles.filter { $0.id == bundled.id } == [bundled])
 }
 
 @MainActor

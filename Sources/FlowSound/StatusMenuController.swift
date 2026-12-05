@@ -9,8 +9,9 @@ final class StatusMenuController {
     private let menu = NSMenu()
     private let aboutWindowController = AboutWindowController()
     private lazy var diagnosticsWindowController = StartupWindowController(service: service, activityMonitor: activityMonitor, settingsStore: settingsStore)
-    private lazy var preferencesWindowController = PreferencesWindowController(settingsStore: settingsStore, service: service, activityMonitor: activityMonitor)
+    private lazy var preferencesWindowController = PreferencesWindowController(settingsStore: settingsStore, diagnostics: diagnosticsWindowController)
     private let statusMenuItem = NSMenuItem(title: FlowSoundStrings.text(.status(FlowSoundStrings.text(.deactivated))), action: nil, keyEquivalent: "")
+    private let restoreVolumeItem = NSMenuItem(title: "", action: #selector(restoreVolumeOnly), keyEquivalent: "")
     private let toggleMenuItem = NSMenuItem(title: FlowSoundStrings.text(.menuActivate), action: #selector(toggleEnabled), keyEquivalent: "")
     private let diagnosticsMenuItem = NSMenuItem(title: FlowSoundStrings.text(.menuShowDiagnostics), action: #selector(showDiagnostics), keyEquivalent: "")
     private let preferencesMenuItem = NSMenuItem(title: FlowSoundStrings.text(.menuPreferences), action: #selector(showPreferences), keyEquivalent: ",")
@@ -67,7 +68,9 @@ final class StatusMenuController {
         preferencesMenuItem.target = self
         aboutMenuItem.target = self
 
+        restoreVolumeItem.target = self
         menu.addItem(statusMenuItem)
+        menu.addItem(restoreVolumeItem)
         menu.addItem(.separator())
         menu.addItem(toggleMenuItem)
         menu.addItem(.separator())
@@ -98,6 +101,12 @@ final class StatusMenuController {
         let menuLabel = label.count > 72 ? String(label.prefix(71)) + "…" : label
         statusMenuItem.title = menuLabel
         statusMenuItem.toolTip = label
+        if let volume = service.pendingRestoreVolume {
+            restoreVolumeItem.title = FlowSoundStrings.text(.restoreVolumeOnly(settingsStore.settings.controlledMusicPlayer.displayName, volume))
+            restoreVolumeItem.isHidden = false
+        } else {
+            restoreVolumeItem.isHidden = true
+        }
         toggleMenuItem.title = state == .disabled ? FlowSoundStrings.text(.menuActivate) : FlowSoundStrings.text(.menuDeactivate)
 
         if let button = statusItem.button {
@@ -114,6 +123,8 @@ final class StatusMenuController {
         diagnosticsMenuItem.title = FlowSoundStrings.text(.menuShowDiagnostics)
         menu.items.last?.title = FlowSoundStrings.text(.menuQuit)
     }
+
+    @objc private func restoreVolumeOnly() { service.restoreVolumeOnly() }
 
     @objc private func toggleEnabled() {
         if service.state == .disabled {
@@ -141,7 +152,6 @@ final class StatusMenuController {
     }
 
     @objc private func quit() {
-        service.disable()
         NSApp.terminate(nil)
     }
 

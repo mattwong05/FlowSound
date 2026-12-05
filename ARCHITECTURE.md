@@ -52,7 +52,7 @@ Responsibilities:
 - Keep the active candidate through short low-RMS gaps.
 - Apply quiet duration before restore.
 - Use a short timer to release active state after recent audible buffers stop.
-- Keep process-output polling diagnostic-only in all-apps mode to avoid stale process state stretching quiet detection.
+- Confirm idle output from successive complete process inventories when PCM stops. Use output IO as an activity fallback only in watched-only mode.
 - Avoid sending duplicate state changes.
 
 ### MusicControlAdapter
@@ -70,7 +70,7 @@ Responsibilities:
 
 `AbsoluteVolumeMusicControlAdapter` is the stable path used by Apple Music and Spotify. It exposes native playback-state reads plus `0...100` volume reads and writes. Future experimental or community adapters can declare other capabilities, such as menu-derived playback state or relative-step volume control, without pretending that every player exposes a reliable absolute volume.
 
-Netease Cloud Music is wired as an experimental adapter. It reads playback state from the Controls menu (`Pause` or `暂停` means playing, `Play` or `播放` means paused), fades out with relative volume-down menu commands until the app's Core Audio output probe reports sustained silence, pauses through the menu, and restores conservatively with fewer relative volume-up steps to avoid overshooting the user's previous loudness. The restore is approximate because Netease exposes relative menu steps, usually about 5%, rather than an exact readable volume.
+The experimental Netease Cloud Music adapter reads the Controls menu in English or Simplified Chinese and issues playback commands only. Its menu exposes no reliable absolute volume. Muted playback, a quiet recording and a manually selected low volume all retain the original slider setting.
 
 Adapter profiles are local JSON metadata that describe support level, bundle identifiers, capabilities, permissions, and notes. FlowSound can import and export profiles for review and sharing, but imported profiles are not executed as arbitrary scripts, do not download scripts, and do not require network access. This metadata-only format is intentionally not enough to add a brand-new controllable music app by itself; executable adapter behavior must still be implemented inside the trusted `MusicControlAdapter` boundary.
 
@@ -121,7 +121,7 @@ Audio monitoring mode is persisted in `UserDefaults`. The default mode monitors 
 
 Watched bundle identifiers are parsed from Preferences, validated, deduplicated, and persisted. Missing preferences use registered defaults. Explicitly empty lists remain empty across saves/restarts; invalid entries are filtered. The selected music player and FlowSound stay implicitly excluded.
 
-Safari is expanded at runtime to include WebKit helper bundle identifiers because website audio, including YouTube playback, may be emitted by helper processes rather than the `com.apple.Safari` process itself.
+In watched mode, apply parent exclusions before expanding Safari to WebKit helpers. An ignored Safari also excludes its dedicated helper. Shared WebKit helper identifiers may be watched or excluded explicitly.
 
 Preferences uses a non-customizable native `NSToolbar` with General, Applications, Sound and Tools panes. General owns music/language/login options. Sound owns sliders and precise timing fields. Applications uses two `ApplicationRuleColumn` views with fixed headers and independent scrolling, while the selected music player and FlowSound are summarized as always ignored. The advanced editor retains the complete identifier lists. Tools owns recent audio sources and diagnostics, with community profile tools collapsed initially. All editable controls, application pickers and recent-source actions update one draft; Save persists it and Cancel discards it. Native semantic colors and controls follow the host system appearance; visual conventions live in `docs/DESIGN.md`.
 
@@ -161,7 +161,7 @@ The app bundle icon uses the generated `.icns` file declared through `CFBundleIc
 
 ### Release Packaging
 
-`scripts/package-release.sh` builds a release app bundle, signs test bundles ad-hoc or requires Developer ID signing and notarization for stable releases, packages it as a zip archive, and writes a SHA-256 checksum file.
+`scripts/package-release.sh` builds and signs the universal app bundle, packages the ZIP archive, and writes a SHA-256 checksum. Official releases use ad-hoc signing and manual first-launch approval by default.
 
 Release packaging responsibilities:
 
@@ -169,8 +169,8 @@ Release packaging responsibilities:
 - Treat `VERSION` as the source of truth for app bundle version metadata.
 - Inject `VERSION` into the generated `Info.plist` before signing or archiving.
 - Fail release packaging if bundle metadata or changelog release notes do not match `VERSION`.
-- Keep unsigned development archives possible for testers.
-- Require Developer ID signing, the Apple Events entitlement and notarization for stable releases; manual workflow runs only produce test artifacts.
+- Allow developers to build and verify ad-hoc test archives locally.
+- Verify the Apple Events entitlement and signature for stable releases. When Developer ID distribution is selected, require its signing and notarization checks to pass. Manual workflow runs produce test artifacts.
 - Stage complete artifacts before renaming into `dist/<version>/<test|stable>/`; refuse existing output. Include the zip, checksums, release notes and build provenance.
 - Keep release notes explicit about macOS 15+, supported music apps, and required permissions.
 
@@ -191,7 +191,7 @@ Responsibilities:
 
 - Default selected music app: Apple Music.
 - Monitoring mode: all apps except the selected music app.
-- Excluded bundle identifiers: selected music app, FlowSound, common macOS notification services, and known Core Audio system audio services such as `systemsoundserverd`.
+- Default exclusions include the selected music app, FlowSound, notification services, Control Center and `systemsoundserverd`.
 - Initial watched-app-only whitelist: Safari and Telegram.
 - Active duration: 1 second.
 - Quiet duration: 3 seconds.
@@ -228,10 +228,10 @@ flowchart LR
 
 ## Control ownership and recovery
 
-`FlowSoundService` stores the owning player and process instance with its restore target. Each asynchronous operation has a generation token checked after awaits, including nil results and failures. Quiet observations use a monotonic deadline, rechecked when an outstanding duck finishes. Relative-step adapters replace interrupted restore counts; absolute-volume adapters preserve the original volume for the same instance. Monitor callbacks use their own session generation so queued old events cannot affect a new stream.
+`FlowSoundService` associates a restore session with the player and its running instance. For absolute-volume players it records the original volume, the volume changed by FlowSound and the phase of playback control. Retry reconciles that information with the player. A manual change takes precedence. Monotonic quiet deadlines and monitor generations keep observations from earlier monitoring sessions out of later decisions.
 
 The audio layer owns listeners for default output, device liveness/rate, tap format, sleep/wake and macOS 15 process changes. Recovery uses debouncing and bounded attempts. Missing samples are not evidence of silence. PCM format validation and activity timing live in pure helpers; lifecycle fault tests inject startup/cleanup functions without opening devices.
 
-`BoundedProcessRunner` serializes commands on a dedicated queue, drains bounded output, and kills only its own child on cancellation or deadline. Official fades execute one AppleScript per fade and yield on observable playback/volume intervention. The Netease helper invokes the same signed FlowSound executable with a private automation argument, executes NSAppleScript on the child main thread, and exits before constructing the app. Signed installation tests must verify its TCC attribution; unit tests do not establish permission behavior. Imported adapter metadata never supplies executable scripts.
+`BoundedProcessRunner` serializes bounded player commands. Each official-player fade step checks playback and expected volume before changing the player. The Netease helper runs a fixed playback command on the main thread of a short-lived child of the signed app. Imported profiles are community metadata. Signed installation tests cover the helper’s permission identity.
 
 Diagnostics reads service health, recent automation outcomes, permission hints, and a countdown. It does not claim exact source attribution from a mixed stream. Opening diagnostics is read-only; simulation and retry require explicit button actions. Deactivation cancels commands and relinquishes ownership without automatically playing the old player.

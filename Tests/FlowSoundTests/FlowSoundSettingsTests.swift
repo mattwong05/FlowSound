@@ -70,6 +70,62 @@ import Testing
     #expect(identifiers.contains("com.apple.WebKit.WebContent"))
 }
 
+@Test func ignoringSafariWinsBeforeExpandingItsHelpers() {
+    var settings = FlowSoundSettings.defaults
+    settings.watchedBundleIdentifiers = ["com.apple.Safari", "com.example.player"]
+    settings.excludedBundleIdentifiers = ["com.apple.Safari"]
+    #expect(FlowSoundSettings.effectiveWatchedBundleIdentifiers(for: settings) == ["com.example.player"])
+    let excluded = FlowSoundSettings.effectiveExcludedBundleIdentifiers(for: settings)
+    #expect(excluded.contains("com.apple.SafariPlatformSupport.Helper"))
+    #expect(!excluded.contains("com.apple.WebKit.WebContent"))
+}
+
+@Test func systemVolumeFeedbackIsExcludedFromBothMonitoringModesByDefault() {
+    var settings = FlowSoundSettings.defaults
+    let ids = ["com.apple.controlcenter", "systemsoundserverd"]
+    settings.watchedBundleIdentifiers = ids + ["com.example.player"]
+    for mode in AudioMonitoringMode.allCases {
+        settings.monitoringMode = mode
+        #expect(Set(ids).isSubset(of: FlowSoundSettings.effectiveExcludedBundleIdentifiers(for: settings)))
+        #expect(FlowSoundSettings.effectiveWatchedBundleIdentifiers(for: settings) == ["com.example.player"])
+    }
+}
+
+@Test @MainActor func existingIgnoreListsReceiveVolumeFeedbackOnceAndKeepUserOverrides() {
+    let name = "FlowSoundSettingsTests.\(UUID().uuidString)"
+    let defaults = UserDefaults(suiteName: name)!
+    defer { defaults.removePersistentDomain(forName: name) }
+    defaults.set(1, forKey: "settingsSchemaVersion")
+    defaults.set(0.5, forKey: "activeDuration") // Chosen after the earlier timing migration.
+    defaults.set(["com.example.custom"], forKey: "excludedBundleIdentifiers")
+    let store = FlowSoundSettingsStore(defaults: defaults)
+    #expect(store.settings.excludedBundleIdentifiers == ["com.example.custom", "com.apple.controlcenter"])
+    #expect(store.settings.activeDuration == 0.5)
+    var edited = store.settings
+    edited.excludedBundleIdentifiers = ["com.example.custom"]
+    store.settings = edited
+    #expect(FlowSoundSettingsStore(defaults: defaults).settings.excludedBundleIdentifiers == ["com.example.custom"])
+
+    defaults.set(1, forKey: "settingsSchemaVersion")
+    defaults.set(["com.apple.controlcenter"], forKey: "watchedBundleIdentifiers")
+    #expect(FlowSoundSettingsStore(defaults: defaults).settings.excludedBundleIdentifiers == ["com.example.custom"])
+    defaults.set(1, forKey: "settingsSchemaVersion")
+    defaults.set([], forKey: "watchedBundleIdentifiers")
+    defaults.set([], forKey: "excludedBundleIdentifiers")
+    #expect(FlowSoundSettingsStore(defaults: defaults).settings.excludedBundleIdentifiers.isEmpty)
+}
+
+@Test @MainActor func anExplicitLegacyWatchSurvivesInheritedDefaultExclusions() {
+    let name = "FlowSoundSettingsTests.\(UUID().uuidString)"
+    let defaults = UserDefaults(suiteName: name)!
+    defer { defaults.removePersistentDomain(forName: name) }
+    defaults.set(1, forKey: "settingsSchemaVersion")
+    defaults.set(["com.apple.controlcenter"], forKey: "watchedBundleIdentifiers")
+    let settings = FlowSoundSettingsStore(defaults: defaults).settings
+    #expect(FlowSoundSettings.effectiveWatchedBundleIdentifiers(for: settings) == ["com.apple.controlcenter"])
+    #expect(settings.excludedBundleIdentifiers.contains("systemsoundserverd"))
+}
+
 @Test func spotifyControlledPlayerAddsSpotifyToEffectiveExclusions() {
     var settings = FlowSoundSettings.defaults
     settings.controlledMusicPlayer = .spotify

@@ -124,7 +124,7 @@ Before merging functional changes:
 - Manually test Safari playback in all-apps monitoring mode.
 - Confirm Safari playback logs either RMS activity or a matched WebKit output process.
 - Manually test Telegram short notification sounds and longer media playback in all-apps monitoring mode.
-- Manually test a short macOS notification sound and confirm it does not trigger ducking.
+- On macOS 27, test a short notification and repeated physical volume-key presses with feedback enabled. Check that Control Center is ignored and audio from another app can still trigger ducking.
 - Manually test excluded bundle identifiers by adding a noisy app and confirming it is ignored in all-apps mode.
 - Manually test watched-app-only mode after changing the monitoring mode in Preferences.
 - Manually test a custom watched bundle identifier from Preferences, then reset defaults.
@@ -133,7 +133,7 @@ Before merging functional changes:
 - Save Preferences repeatedly while launch-at-login requires approval and confirm System Settings does not gain duplicate login items.
 - Change raw rules, use a recent-source action or app picker, then Cancel; confirm persisted rules remain unchanged. Repeat with Save and verify exclusion precedence.
 - Confirm language/fade-only edits do not restart the tap.
-- Exercise delayed duck completion, disabled player changes, stale callbacks, missing samples, and monitor recovery with test doubles before hardware tests.
+- Exercise partial pause/play commands, delayed acknowledgements, repeated interruptions, manual volume changes, disabled player changes, stale callbacks, missing samples and monitor recovery with test doubles before hardware tests.
 - Interrupt a restore by starting watched audio again during fade-in, then confirm the selected music app eventually returns to the original pre-duck volume.
 - Confirm the selected music app does not resume when the user paused it manually.
 - Confirm FlowSound skips ducking when the selected music app is paused or stopped before watched audio starts.

@@ -41,8 +41,16 @@ final class FlowSoundApp: NSObject, NSApplicationDelegate {
         FlowSoundDiagnostics.log("status controller installed")
     }
 
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let service else { return .terminateNow }
+        Task {
+            await service.shutdown()
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
-        service?.disable()
         FlowSoundDiagnostics.log("applicationWillTerminate")
         FlowSoundDiagnostics.flush()
     }

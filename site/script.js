@@ -70,7 +70,9 @@ const translations = {
     faqSpotifyQ: "Does it work with Spotify?",
     faqSpotifyA: "Yes. FlowSound supports Apple Music and Spotify through local AppleScript.",
     faqOtherPlayersQ: "Can it support other music apps?",
-    faqOtherPlayersA: "Apple Music and Spotify are official. Netease Cloud Music is experimental and uses menu commands plus Core Audio output feedback, so it may break if the app menu changes.",
+    faqOtherPlayersA: "Apple Music and Spotify support fades. Netease Cloud Music uses its playback menu and requires Accessibility permission. Version 0.18.1 uses pause and resume for Netease, preserving its volume and mute settings.",
+    faqFeedbackQ: "Can I ignore the volume-key sound?",
+    faqFeedbackA: "In Settings → Applications, add com.apple.controlcenter under Advanced rules → Ignored apps. Version 0.18.1 includes Control Center in the default ignored list for macOS volume feedback.",
     faqLanguageQ: "Does it support Chinese?",
     faqLanguageA: "Yes. FlowSound supports English and Simplified Chinese, with automatic language selection and a manual preference.",
     faqVersionQ: "Which version should I download?",
@@ -154,7 +156,9 @@ const translations = {
     faqSpotifyQ: "支持 Spotify 吗？",
     faqSpotifyA: "支持。FlowSound 通过本地 AppleScript 控制 Apple Music 和 Spotify。",
     faqOtherPlayersQ: "可以支持其他音乐 App 吗？",
-    faqOtherPlayersA: "Apple Music 和 Spotify 是官方支持。网易云音乐是实验支持，会通过菜单命令和 Core Audio 输出反馈工作；如果菜单结构变化，可能会失效。",
+    faqOtherPlayersA: "Apple Music 和 Spotify 支持淡入淡出。网易云音乐通过播放菜单控制，需要辅助功能权限。0.18.1 版对网易云音乐只暂停和继续播放，保留音量和静音设置。",
+    faqFeedbackQ: "按音量键时，怎么避免音乐淡出？",
+    faqFeedbackA: "在“设置 → 应用规则 → 高级规则”中，将 com.apple.controlcenter 加入忽略列表。0.18.1 版默认忽略控制中心发出的音量提示音。",
     faqLanguageQ: "支持中文吗？",
     faqLanguageA: "支持。FlowSound 支持英文和简体中文，会按系统语言自动选择，也可以在设置里手动切换。",
     faqVersionQ: "应该下载哪个版本？",
@@ -176,13 +180,15 @@ function preferredLanguage() {
   } catch {
     // Browser privacy settings can disable storage; language switching still works.
   }
-  if (savedLanguage && translations[savedLanguage]) {
+  if (Object.hasOwn(translations, savedLanguage)) {
     return savedLanguage;
   }
 
-  const language = navigator.languages?.find((value) => value.toLowerCase().startsWith("zh"))
-    || navigator.language;
-  return language?.toLowerCase().startsWith("zh") ? "zh" : "en";
+  for (const tag of [...(navigator.languages || []), navigator.language]) {
+    const language = tag?.toLowerCase().split("-")[0];
+    if (Object.hasOwn(translations, language)) return language;
+  }
+  return "en";
 }
 
 function applyLanguage(language) {
@@ -258,6 +264,11 @@ navigation.addEventListener("click", (event) => {
 
 document.addEventListener("click", (event) => {
   if (!event.target.closest(".language-switch, #primary-nav, #nav-toggle")) closeHeaderMenus();
+});
+
+document.addEventListener("focusin", (event) => {
+  if (!languageOptions.hidden && !event.target.closest(".language-switch")) closeHeaderMenus();
+  if (navigation.classList.contains("is-open") && !event.target.closest("#primary-nav, #nav-toggle")) closeHeaderMenus();
 });
 
 document.addEventListener("keydown", (event) => {

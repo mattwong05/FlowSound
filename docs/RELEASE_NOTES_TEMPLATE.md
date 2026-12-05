@@ -48,7 +48,7 @@ See `INSTALL.md` for details.
 ## Known Limitations
 
 - Apple Music and Spotify are official support paths. Netease Cloud Music is experimental and can break if its menu layout changes.
-- Netease Cloud Music requires Accessibility permission so FlowSound can click its Controls menu. Its volume restore is approximate because Netease exposes relative volume steps instead of an exact readable volume.
+- Netease Cloud Music requires Accessibility permission to pause and resume through its Controls menu. Its volume and mute settings are preserved.
 - Adapter profile import/export is local JSON metadata only. FlowSound does not download scripts or make network requests for profiles.
 - Official releases are ad-hoc signed by default and require manual Gatekeeper approval. Optional Developer ID signing and notarization are reported in the Distribution section and `BUILD_INFO.txt`.
 - Launch at Login should be validated with signed and installed builds.

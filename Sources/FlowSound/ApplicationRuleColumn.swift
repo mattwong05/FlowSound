@@ -262,6 +262,7 @@ struct ApplicationRulePresentation {
         let system: (String, String)? = switch identifier {
         case "com.apple.usernoted": (localized("Notifications", "系统通知"), "bell.badge")
         case "com.apple.notificationcenterui": (localized("Notification Center", "通知中心"), "bell")
+        case FlowSoundSettings.volumeFeedbackBundleIdentifier: (localized("Control Center · Volume feedback", "控制中心 · 音量提示音"), "speaker.wave.2")
         case "systemsoundserverd": (localized("System Sounds", "系统提示音"), "speaker.wave.2")
         default: nil
         }

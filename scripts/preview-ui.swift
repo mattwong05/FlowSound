@@ -7,8 +7,8 @@ private struct PreviewMusicAdapter: MusicControlAdapter {
     let playerName = "Preview Player"
     let descriptor = MusicControlAdapterDescriptor(id: "preview", displayName: "Preview Player", supportLevel: .experimental, bundleIdentifiers: ["org.example.preview"], capabilities: MusicAdapterCapabilities(playbackState: .native, volumeControl: .absolute))
     func playbackState() async throws -> MusicPlaybackState { .paused }
-    func duck(settings: FlowSoundSettings) async throws -> MusicRestoreTarget? { .absoluteVolume(60) }
-    func restore(_ target: MusicRestoreTarget, settings: FlowSoundSettings) async throws {}
+    func duck(settings: FlowSoundSettings, previous: MusicControlProgress?, report: MusicProgressHandler) async throws -> Bool { false }
+    func restore(_ progress: MusicControlProgress, settings: FlowSoundSettings, report: MusicProgressHandler) async throws {}
     func play() async throws {}
     func pause() async throws {}
     func instanceIdentifier() async -> Int32? { 12345 }
@@ -30,7 +30,8 @@ private struct PreviewMusicAdapter: MusicControlAdapter {
                 let store = FlowSoundSettingsStore(defaults: defaults)
                 let monitor = ManualAudioActivityMonitor()
                 let service = FlowSoundService(settings: store.settings, musicAdapter: PreviewMusicAdapter(), activityMonitor: monitor)
-                let preferences = PreferencesWindowController(settingsStore: store, service: service, activityMonitor: monitor)
+                let diagnostics = StartupWindowController(service: service, activityMonitor: monitor, settingsStore: store)
+                let preferences = PreferencesWindowController(settingsStore: store, diagnostics: diagnostics)
                 RecentAudioSourceStore.shared.record(bundleIdentifier: "com.example.Video", pid: -1, status: .detected)
                 RecentAudioSourceStore.shared.record(bundleIdentifier: "com.apple.Safari", pid: -1, status: .watched)
                 var writes = 0
@@ -125,9 +126,28 @@ private struct PreviewMusicAdapter: MusicControlAdapter {
                     click("settings.cancel", window)
                     precondition(writes == 2)
                 }
-                let diagnostics = StartupWindowController(service: service, activityMonitor: monitor, settingsStore: store)
+                preferences.show(); pump()
+                select(window, 2)
+                let timingFields = allViews(window.contentView!).compactMap { $0 as? NSTextField }
+                let fade = timingFields.first { $0.accessibilityLabel() == (language == .english ? "Fade out" : "淡出时长") && $0.isEditable }!
+                fade.stringValue = PreferencesWindowController.format(1.23456)
+                click("settings.save", window)
+                precondition(store.settings.fadeOutDuration == 1.23456)
+                select(window, 0)
+                click("settings.save", window)
+                precondition(store.settings.fadeOutDuration == 1.23456, "Unrelated save changed fade duration")
+                select(window, 2)
+                fade.stringValue = "invalid"
+                let beforeInvalid = writes
+                click("settings.save", window)
+                precondition(writes == beforeInvalid, "Invalid draft was saved")
+                click("settings.cancel", window)
+                service.enable(); pump()
+                precondition(service.lastActivity == nil, "Startup must await the first observation")
                 diagnostics.show(); pump()
                 let diagnosticWindow = NSApp.windows.first { $0.title == FlowSoundStrings.text(.diagnosticsTitle) && $0.isVisible }!
+                let signalText = allViews(diagnosticWindow.contentView!).compactMap { $0 as? NSTextField }
+                precondition(signalText.contains { $0.stringValue == FlowSoundStrings.text(.awaitingSamples) })
                 try snapshot(diagnosticWindow, "\(prefix)-diagnostics")
                 let advanced = allViews(diagnosticWindow.contentView!).compactMap { $0 as? NSButton }.first { $0.title == FlowSoundStrings.text(.advancedDiagnostics) }!
                 advanced.performClick(nil); pump()
@@ -136,6 +156,7 @@ private struct PreviewMusicAdapter: MusicControlAdapter {
                 diagScroll.reflectScrolledClipView(diagScroll.contentView)
                 try snapshot(diagnosticWindow, "\(prefix)-diagnostics-advanced")
                 diagnosticWindow.close()
+                service.disable()
                 let about = AboutWindowController()
                 about.show(); pump()
                 let aboutWindow = NSApp.windows.first { $0.title == FlowSoundStrings.text(.aboutTitle) && $0.isVisible }!
@@ -164,11 +185,29 @@ private struct PreviewMusicAdapter: MusicControlAdapter {
         button.performClick(nil); pump()
     }
     static func snapshot(_ window: NSWindow, _ name: String) throws {
-        pump()
-        let capture = Process()
-        capture.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
-        capture.arguments = ["-x", "-o", "-l", String(window.windowNumber), output.appendingPathComponent(name+".png").path]
-        try capture.run(); capture.waitUntilExit()
-        precondition(capture.terminationStatus == 0)
+        let location = output.appendingPathComponent(name + ".png")
+        for _ in 0..<3 {
+            window.orderFront(nil)
+            pump()
+            let capture = Process()
+            capture.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+            capture.arguments = ["-x", "-o", "-l", String(window.windowNumber), location.path]
+            try capture.run(); capture.waitUntilExit()
+            if capture.terminationStatus == 0 { return }
+        }
+        // A window-server capture can be unavailable during a Space or display transition.
+        // Preserve the real AppKit window content for layout review in that case.
+        if let view = window.contentView?.superview,
+           let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
+            view.cacheDisplay(in: view.bounds, to: bitmap)
+            if let png = bitmap.representation(using: .png, properties: [:]) {
+                try png.write(to: location, options: .atomic)
+                print("Captured \(name) from the AppKit view")
+                return
+            }
+        }
+        throw NSError(domain: "FlowSoundPreview", code: 1, userInfo: [
+            NSLocalizedDescriptionKey: "Could not capture \(name) (window \(window.windowNumber))."
+        ])
     }
 }

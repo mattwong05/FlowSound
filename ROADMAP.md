@@ -125,7 +125,7 @@ Historical version sections below describe delivered milestones, not verificatio
 - Complete the ad-hoc installation, manual approval, permission and hardware matrix. Validate Developer ID signing and notarization separately if that optional distribution method is introduced.
 - Validate permission denial/recovery in a fresh macOS account.
 - Measure CPU, energy impact, and actual fade latency during a representative long session.
-- Keep Netease experimental until its menu and approximate volume behavior pass the dedicated matrix.
+- Keep Netease experimental until playback ownership, English/Chinese menu commands and Accessibility permission pass the installed-player matrix.
 - Freeze user-visible behavior and tested platform claims.
 
 ## 0.18.x Native Interface

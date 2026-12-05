@@ -21,7 +21,7 @@ import Testing
     monitor.stop()
 }
 
-@Test @MainActor func audioMonitorStopEmitsQuietAfterActiveWithoutLosingItToDeduplication() async throws {
+@Test @MainActor func audioMonitorStopReportsStoppedWithoutInventingQuiet() async throws {
     let trace = AudioLifecycleTrace(successfulStarts: 1)
     let monitor = CoreAudioProcessTapMonitor(lifecycle: trace.lifecycle)
     var activities: [AudioActivity] = []
@@ -33,8 +33,23 @@ import Testing
     await waitForAudioCondition { activities == [.active] }
     monitor.stop()
     await waitForAudioCondition { stopped }
-    #expect(activities == [.active, .quiet])
+    #expect(activities == [.active])
     #expect(trace.counts.stops == 1)
+}
+
+@Test @MainActor func manualMonitorRestartWaitsForANewSimulation() async throws {
+    let monitor = ManualAudioActivityMonitor()
+    var activities: [AudioActivity] = []
+    monitor.onActivityChanged = { activities.append($0) }
+    try monitor.start(settings: .defaults)
+    monitor.simulateActive()
+    monitor.stop()
+    monitor.simulateQuiet()
+    try monitor.start(settings: .defaults)
+    await Task.yield()
+    #expect(activities == [.active])
+    monitor.simulateQuiet()
+    #expect(activities == [.active, .quiet])
 }
 
 @Test @MainActor func audioMonitorRecoveryIsBoundedAndDoesNotTreatFailureAsQuiet() async throws {

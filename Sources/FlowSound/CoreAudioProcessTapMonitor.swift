@@ -18,7 +18,7 @@ final class CoreAudioProcessTapMonitor: SimulatableAudioActivityMonitor, @unchec
     private var isRunning = false
     private var wantsMonitoring = false
     private var isSleeping = false
-    private var currentActivity: AudioActivity = .quiet
+    private var currentActivity: AudioActivity?
     private var detector = AudioSignalDetector()
     private var sessionID: UUID?
     private var monitoringMode = FlowSoundSettings.defaults.monitoringMode
@@ -29,8 +29,8 @@ final class CoreAudioProcessTapMonitor: SimulatableAudioActivityMonitor, @unchec
     private var lastPCMSampleAt: TimeInterval?
     private var captureHealth = AudioCaptureHealth()
     private var usingProcessFallback = false
-    private var hasVerifiedFallbackQuiet = false
-    private var lastPollHadMatchedOutput = false
+    private var hasVerifiedIdle = false
+    private var outputObservation = OutputProcessObservation()
     private var legacyProcessIDs: Set<AudioObjectID> = []
     private var recoveryWork: DispatchWorkItem?
     private var propertyListeners: [(AudioObjectID, AudioObjectPropertyAddress, AudioObjectPropertyListenerBlock)] = []
@@ -107,7 +107,6 @@ final class CoreAudioProcessTapMonitor: SimulatableAudioActivityMonitor, @unchec
             self.sessionID = requestID
             self.wantsMonitoring = false
             self.cleanupOnQueue()
-            self.emit(.quiet)
             self.emitStatus(.stopped)
         }
     }
@@ -130,7 +129,7 @@ final class CoreAudioProcessTapMonitor: SimulatableAudioActivityMonitor, @unchec
         guard isRunning, self.sessionID == sessionID, callbackGeneration.isCurrent(sessionID) else { return }
         lastPCMSampleAt = now
         usingProcessFallback = false
-        hasVerifiedFallbackQuiet = false
+        hasVerifiedIdle = false
         if captureHealth.recordSample(now: now) { emitStatus(.running) }
         recordAudioSignal(rms: measurement.rms, now: now)
     }
@@ -229,8 +228,8 @@ final class CoreAudioProcessTapMonitor: SimulatableAudioActivityMonitor, @unchec
         detector = AudioSignalDetector()
         lastPCMSampleAt = nil
         usingProcessFallback = false
-        hasVerifiedFallbackQuiet = false
-        lastPollHadMatchedOutput = false
+        hasVerifiedIdle = false
+        outputObservation = OutputProcessObservation()
         captureHealth.beginSession(now: ProcessInfo.processInfo.systemUptime)
         try installPropertyListeners(sessionID: sessionID)
         startQuietTimer()
@@ -298,6 +297,7 @@ final class CoreAudioProcessTapMonitor: SimulatableAudioActivityMonitor, @unchec
         ioProcID = nil
         detector = AudioSignalDetector()
         lastMatchedProcessLogAt = 0
+        currentActivity = nil
         lastPollAt = 0
         lastPCMSampleAt = nil
     }
@@ -306,12 +306,31 @@ final class CoreAudioProcessTapMonitor: SimulatableAudioActivityMonitor, @unchec
         guard isRunning else { return }
         pollRunningOutputProcessesIfNeeded()
         let now = ProcessInfo.processInfo.systemUptime
-        // A missing callback is not a silent measurement.
-        if let lastPCMSampleAt, now - lastPCMSampleAt <= 0.25,
-           let activity = detector.checkQuiet(now: now) { emit(activity) }
-        switch captureHealth.check(now: now, hasOutput: lastPollHadMatchedOutput) {
+        if outputObservation.confirmsIdle(now: now),
+           lastPCMSampleAt.map({ now - $0 >= FlowSoundConstants.monitorQuietReleaseDuration }) ?? true {
+            if !hasVerifiedIdle {
+                detector.confirmQuiet()
+                usingProcessFallback = false
+                hasVerifiedIdle = true
+                emitStatus(.running)
+                emit(.quiet, force: true)
+            }
+            return
+        }
+        if hasVerifiedIdle {
+            // A source reappeared or the inventory became unreadable. The old quiet
+            // observation cannot authorize playback while this capture is unverified.
+            hasVerifiedIdle = false
+            detector = AudioSignalDetector()
+            captureHealth.waitForSamples(now: now)
+            emitStatus(.starting)
+        }
+        switch captureHealth.check(now: now, hasOutput: outputObservation.hasOutput) {
         case .waitForSamples:
-            if !hasVerifiedFallbackQuiet { emitStatus(.starting) }
+            if !usingProcessFallback || detector.activity != .active {
+                detector = AudioSignalDetector()
+                emitStatus(.starting)
+            }
         case .recover:
             scheduleRecovery(reason: "capture samples stopped arriving")
         case .fail:
@@ -438,18 +457,8 @@ final class CoreAudioProcessTapMonitor: SimulatableAudioActivityMonitor, @unchec
             let matches = outputProcesses.filter {
                 isWatchedProcess(bundleID: $0.bundleID, watched: watched, excluded: excluded)
             }
-            lastPollHadMatchedOutput = !matches.isEmpty
-            guard !matches.isEmpty else {
-                // A successful process query confirms the fallback's output source stopped.
-                // This is distinct from inferring silence from missing PCM callbacks.
-                if usingProcessFallback, let activity = detector.checkQuiet(now: now) {
-                    emitStatus(.running)
-                    emit(activity)
-                    usingProcessFallback = false
-                    hasVerifiedFallbackQuiet = true
-                }
-                return
-            }
+            outputObservation.record(hasOutput: !matches.isEmpty, now: now)
+            guard !matches.isEmpty else { return }
 
             if now - lastMatchedProcessLogAt >= 3.0 {
                 lastMatchedProcessLogAt = now
@@ -464,10 +473,10 @@ final class CoreAudioProcessTapMonitor: SimulatableAudioActivityMonitor, @unchec
                 // Output IO is only a fallback when fresh PCM is unavailable, never an
                 // override of a real silent buffer from the tap.
                 usingProcessFallback = true
-                hasVerifiedFallbackQuiet = false
                 recordAudioSignal(rms: max(settings.activeThreshold, 0.001))
             }
         } catch {
+            outputObservation.record(hasOutput: nil, now: now)
             if now - lastMatchedProcessLogAt >= 10.0 {
                 lastMatchedProcessLogAt = now
                 FlowSoundDiagnostics.log("Core Audio process output polling failed: \(error.localizedDescription)")
@@ -483,12 +492,8 @@ final class CoreAudioProcessTapMonitor: SimulatableAudioActivityMonitor, @unchec
 
         var matches: [AudioProcessSnapshot] = []
         for processID in processIDs {
-            guard let bundleID = try? readProcessBundleID(processID),
-                  (try? readProcessIsRunningOutput(processID)) == true
-            else {
-                continue
-            }
-
+            guard try readProcessIsRunningOutput(processID) else { continue }
+            let bundleID = try readProcessBundleID(processID)
             let pid = (try? readProcessPID(processID)) ?? 0
             matches.append(AudioProcessSnapshot(pid: pid, bundleID: bundleID))
         }

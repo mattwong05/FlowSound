@@ -81,22 +81,15 @@ enum AudioActivityMonitorError: LocalizedError {
 
     func stop() {
         isRunning = false
-        Task { @MainActor [onActivityChanged] in
-            onActivityChanged?(.quiet)
-        }
     }
 
     func simulateActive() {
         guard isRunning else { return }
-        Task { @MainActor [onActivityChanged] in
-            onActivityChanged?(.active)
-        }
+        onActivityChanged?(.active)
     }
 
     func simulateQuiet() {
         guard isRunning else { return }
-        Task { @MainActor [onActivityChanged] in
-            onActivityChanged?(.quiet)
-        }
+        onActivityChanged?(.quiet)
     }
 }

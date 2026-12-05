@@ -38,29 +38,34 @@ final class MusicAdapterProfileStore {
     }
 
     var profiles: [MusicAdapterProfile] {
-        get {
-            let savedProfiles = (defaults.data(forKey: key)).flatMap { data in
-                try? JSONDecoder().decode([MusicAdapterProfile].self, from: data)
-            } ?? []
-            return Self.bundledProfiles + savedProfiles
-        }
-        set {
-            let customProfiles = newValue.filter { profile in
-                !Self.bundledProfiles.contains { $0.id == profile.id }
-            }
-            if let data = try? JSONEncoder().encode(customProfiles) {
-                defaults.set(data, forKey: key)
-            }
+        Self.bundledProfiles + communityProfiles
+    }
+
+    private var communityProfiles: [MusicAdapterProfile] {
+        guard let data = defaults.data(forKey: key),
+              let saved = try? JSONDecoder().decode([MusicAdapterProfile].self, from: data) else { return [] }
+        return saved.compactMap { profile in
+            guard !Self.bundledProfiles.contains(where: { $0.id == profile.id }) else { return nil }
+            var community = profile
+            community.supportLevel = .community
+            return community
         }
     }
 
     func importProfile(from url: URL) throws {
         let data = try Data(contentsOf: url)
-        let profile = try JSONDecoder().decode(MusicAdapterProfile.self, from: data)
+        var profile = try JSONDecoder().decode(MusicAdapterProfile.self, from: data)
         try validate(profile)
-        var currentProfiles = profiles.filter { $0.id != profile.id }
-        currentProfiles.append(profile)
-        profiles = currentProfiles
+        if let bundled = Self.bundledProfiles.first(where: { $0.id == profile.id }) {
+            guard bundled == profile else {
+                throw MusicAdapterProfileError.invalidProfile("this id belongs to a built-in profile")
+            }
+            return
+        }
+        profile.supportLevel = .community
+        var saved = communityProfiles.filter { $0.id != profile.id }
+        saved.append(profile)
+        defaults.set(try JSONEncoder().encode(saved), forKey: key)
     }
 
     func exportProfile(_ profile: MusicAdapterProfile, to url: URL) throws {
@@ -89,9 +94,9 @@ final class MusicAdapterProfileStore {
             supportLevel: .experimental,
             bundleIdentifiers: ["com.netease.163music"],
             playbackStateCapability: .menuState,
-            volumeControlCapability: .relativeStep,
-            permissions: ["Automation", "Accessibility", "System Audio Capture"],
-            notes: "Uses English or Simplified Chinese Controls menu titles for play/pause and relative volume steps. Uses Core Audio output feedback only to confirm fade-out silence."
+            volumeControlCapability: .unavailable,
+            permissions: ["Automation", "Accessibility"],
+            notes: "Reads the English or Simplified Chinese Controls menu to pause and resume playback. The player's volume stays at the user's setting."
         )
     ]
 }

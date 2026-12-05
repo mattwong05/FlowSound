@@ -9,9 +9,9 @@ FlowSound is a native macOS menu bar app for Apple Music and Spotify, with exper
 - Permission to capture system audio activity.
 - Permission to control Music through Apple Events / Automation.
 
-FlowSound officially controls Apple Music and Spotify through local AppleScript. Netease Cloud Music is experimental and uses menu commands, Accessibility permission, and Core Audio output feedback because it does not expose the same native playback and volume AppleScript interface.
+FlowSound controls Apple Music and Spotify through local AppleScript. The experimental Netease Cloud Music adapter pauses and resumes through its playback menu and preserves the volume setting.
 
-For Netease Cloud Music, open System Settings > Privacy & Security > Accessibility and allow FlowSound. This is needed so FlowSound can click Netease's Controls menu in the background. Volume restore is approximate because Netease exposes relative volume steps, usually about 5%, not an exact readable volume.
+For Netease Cloud Music, open System Settings > Privacy & Security > Accessibility and allow FlowSound to use its Controls menu.
 
 If Accessibility is already enabled but Netease still fails with `-1719` or an assistive access error, remove FlowSound from the Accessibility list and add the current rebuilt app again. This can happen with local ad-hoc signed builds.
 
