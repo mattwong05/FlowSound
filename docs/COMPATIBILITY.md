@@ -2,6 +2,15 @@
 
 This is an evidence record, not a blanket compatibility claim. Minimum deployment target remains macOS 15. Public packages contain Apple Silicon (arm64) and Intel (x86_64) slices. Compiler/SDK version, host OS, runtime OS, app signature and hardware evidence are distinct.
 
+## 0.18.2 real Apple Music playback, 2026-12-05
+
+- Host macOS 27.2.1 (26B131), Apple Silicon, Apple Music 1.7.2. The running app used the all-apps monitor, a 1-second activation delay, 2-second fades and a 3-second quiet window. A separate process played a six-second audio clip. Player state and volume were read independently through Music’s Apple Events interface.
+- With 0.18.1, a track playing at 8 reached 0 but never paused or recovered. In a direct command test with Music paused, writes from 0 through 100 at roughly 160 ms intervals returned the requested value except for 1, which returned 0 immediately and again after 40 and 160 ms. The original volume and playback were restored after testing.
+- During continuous testing an intermediate build abandoned a fade step because a running Music process briefly disappeared from the application lookup. Across 400 read-only probes both bundle lookup and direct PID lookup missed the same live process three times. Version 0.18.2 rechecks a missing identity for a bounded interval. Tests cover both a returning PID and replacement by another process.
+- Five consecutive ordinary cycles on the final ad-hoc 0.18.2 app all reached paused at 0 and returned to playing at 8, as observed through Apple Music. A second clip started during fade-in caused a second confirmed pause and ended at 8 again. All 98 Swift tests and all 30 release safeguard checks passed.
+- During a fade-in a separate controller requested 11 while the player was at 3. Once Music acknowledged 11, FlowSound declined its next write and Music still reported 11 after 0.35 and 2.35 seconds. Single competing writes in other runs never produced an observable 11 and the fade continued. Apple Events do not provide an atomic cross-client volume setter. Playback and volume were returned to playing at 8, mute off.
+- This establishes behavior on one Apple Music and macOS combination. No previous macOS version was compared in this run.
+
 ## 0.18.1 development validation, 2026-12-05
 
 - macOS 27.2.1 (26B131), Apple Silicon, Xcode 27.2 with macOS 27.2 SDK. The local Control Center keyboard and audio logs identify the volume-key feedback source as `com.apple.controlcenter`. The previous build ducked during those events. After that same exclusion was applied to the previous build, fifteen further volume-up events produced no recorded duck. Physical keyboard testing with the new build is still pending.
@@ -30,7 +39,8 @@ Record the exact OS build, machine/architecture, player version, FlowSound versi
 | --- | --- | --- | --- |
 | Fresh ad-hoc install and manual first-launch approval | Not tested | Not tested | Not tested |
 | Audio capture: grant, deny, revoke, regrant and Retry | Not tested | Not tested | Not tested |
-| Apple Music / Spotify automation permission and complete fade/pause/restore | Not tested | Not tested | Not tested |
+| Apple Music automation and complete fade/pause/restore with existing permission | Not tested | Not tested | See 0.18.2 playback results above |
+| Spotify automation and complete fade/pause/restore | Not tested | Not tested | Not tested |
 | Netease helper TCC identity, Accessibility and both menu languages | Not tested | Not tested | Not tested |
 | Pause ownership: manual play, pause, volume change, quit/restart, switching player | Not tested | Not tested | Not tested |
 | Built-in output ↔ AirPods ↔ USB DAC, sample rate change, disconnect | Not tested | Not tested | Not tested |

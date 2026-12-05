@@ -206,16 +206,9 @@ final class StartupWindowController: NSObject, NSWindowDelegate {
         stateImage.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
         stateImage.contentTintColor = statusColor
         monitorLabel.stringValue = monitorStatusText
-        let automation: String
-        if let error = service.lastControlError {
-            automation = FlowSoundStrings.text(.diagnosticFailure(error))
-        } else if let date = service.lastControlSucceededAt {
-            automation = FlowSoundStrings.text(.automationSucceeded(DateFormatter.localizedString(from: date, dateStyle: .short, timeStyle: .medium)))
-        } else {
-            automation = FlowSoundStrings.text(.notVerified)
-        }
-        automationLabel.stringValue = "\(settings.controlledMusicPlayer.displayName) · \(automation)"
-        automationLabel.textColor = service.lastControlError == nil ? .labelColor : .systemRed
+        let result = service.lastControlResult
+        automationLabel.stringValue = "\(settings.controlledMusicPlayer.displayName) · \(result.diagnosticDescription)"
+        automationLabel.textColor = result.isFailure ? .systemRed : .labelColor
         let accessibility: FlowSoundStrings.Key = settings.controlledMusicPlayer == .neteaseCloudMusic
             ? (AXIsProcessTrusted() ? .permissionAllowed : .permissionNotAllowed) : .permissionNotNeeded
         accessibilityLabel.stringValue = FlowSoundStrings.text(accessibility)

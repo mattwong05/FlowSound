@@ -213,7 +213,7 @@ Preferences uses a single draft: application pickers, recent-source actions, raw
 
 Open Diagnostics from the menu or Preferences > Tools to see audio monitoring health, the latest player-control result, Accessibility and login-item status, and the remaining quiet countdown. Opening diagnostics does not request permissions or send playback commands. Automation remains “not yet verified” until a real operation succeeds. The captured stream is a mix; recent output processes are diagnostic hints, not proof of which app triggered a pause.
 
-FlowSound records the original Apple Music or Spotify volume before fading, together with the running player instance and the last volume it wrote. A second interruption preserves the original target while FlowSound still owns the fade. Manual volume or playback changes take precedence. Only a pause issued by FlowSound authorizes automatic playback.
+FlowSound records the original Apple Music or Spotify volume before fading, together with the running player instance and the volume the player reports after a write. Apple Music can round a requested step, especially near mute. A second interruption preserves the original target while FlowSound still owns the fade. Manual volume or playback changes take precedence. Only a pause issued by FlowSound authorizes automatic playback.
 
 If a player command fails, Diagnostics offers Retry. When an original volume is recoverable, the menu also offers to restore just that volume. Deactivating, switching players or quitting attempts to return the old player’s volume without issuing Play. Recovery checks the instance and the observed player state. A player that has quit or lost Automation permission may still require manual adjustment.
 

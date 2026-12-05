@@ -14,6 +14,14 @@ The format is based on Keep a Changelog, and this project follows Semantic Versi
 
 ### Removed
 
+## [0.18.2] - 2026-12-05
+
+### Fixed
+
+- Track the volume reported by the player after each fade step. On macOS 27.2.1 Apple Music can report zero after being asked for one, causing 0.18.1 to abandon a fade before pausing or restoring.
+- Recheck a briefly missing player process during automation and allow a short playback-state transition after Play. A changed process relinquishes ownership.
+- Show a neutral diagnostic when playback control is released. Command failures remain visible through retry until a command succeeds.
+
 ## [0.18.1] - 2026-12-05
 
 ### Fixed

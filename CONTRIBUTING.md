@@ -137,7 +137,8 @@ Before merging functional changes:
 - Interrupt a restore by starting watched audio again during fade-in, then confirm the selected music app eventually returns to the original pre-duck volume.
 - Confirm the selected music app does not resume when the user paused it manually.
 - Confirm FlowSound skips ducking when the selected music app is paused or stopped before watched audio starts.
-- Manually test Apple Music and Spotify as the selected music app.
+- For the Apple Music low-volume regression, record the current Music volume, mute and playback state. With Music playing at 8, play six seconds of audio in a separate monitored process. Independently read Music’s state and volume and verify playing at 8 → paused at 0 → playing at 8. Repeat during fade-in and with a manual volume change. Restore the starting settings after testing.
+- Manually test Spotify as the selected music app as well.
 - Confirm disabling the service cancels active fades and timers.
 - For all public releases, verify the zip checksum and run `codesign --verify --deep --strict --verbose=2 FlowSound.app` after extraction. Install from `/Applications`, exercise the documented first-launch approval and permission prompts, and record any untested cases.
 - For optional notarized releases, additionally confirm the notarization ticket, stapling and Gatekeeper assessment. Do not apply those claims to ad-hoc packages.

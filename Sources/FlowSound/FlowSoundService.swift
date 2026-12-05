@@ -1,5 +1,27 @@
 import Foundation
 
+enum PlayerControlResult: Equatable {
+    case unverified
+    case succeeded(Date)
+    case relinquished
+    case failed(String)
+
+    var isFailure: Bool {
+        if case .failed = self { return true }
+        return false
+    }
+
+    var diagnosticDescription: String {
+        switch self {
+        case .unverified: FlowSoundStrings.text(.notVerified)
+        case .succeeded(let date):
+            FlowSoundStrings.text(.automationSucceeded(DateFormatter.localizedString(from: date, dateStyle: .short, timeStyle: .medium)))
+        case .relinquished: FlowSoundStrings.text(.automationRelinquished)
+        case .failed(let message): FlowSoundStrings.text(.diagnosticFailure(message))
+        }
+    }
+}
+
 @MainActor
 final class FlowSoundService {
     typealias StateHandler = @MainActor (DuckingState) -> Void
@@ -36,8 +58,7 @@ final class FlowSoundService {
     }
     private(set) var restoreDeadline: Date?
     private(set) var lastActivity: AudioActivity?
-    private(set) var lastControlError: String?
-    private(set) var lastControlSucceededAt: Date?
+    private(set) var lastControlResult: PlayerControlResult = .unverified
     private(set) var state: DuckingState = .disabled {
         didSet { onStateChanged?(state) }
     }
@@ -59,7 +80,6 @@ final class FlowSoundService {
     func retry() {
         guard case .error = state else { return }
         cancelControl()
-        lastControlError = nil
         transition(.enable)
         startMonitoring()
     }
@@ -83,8 +103,7 @@ final class FlowSoundService {
         if playerChanged {
             cancelControl()
             finishWithoutPlaying(detach: true)
-            lastControlError = nil
-            lastControlSucceededAt = nil
+            lastControlResult = .unverified
             if let newMusicAdapter { musicAdapter = newMusicAdapter }
         }
         guard state != .disabled else { return }
@@ -220,7 +239,8 @@ final class FlowSoundService {
             await cleanup?.value
             guard let self, isCurrent(token) else { return }
             do {
-                let instance = await adapter.instanceIdentifier()
+                let owningAdapter = restoreSession.flatMap { $0.player == player ? $0.adapter : nil } ?? adapter
+                let instance = try await owningAdapter.verifiedInstanceIdentifier()
                 guard isCurrent(token) else { return }
                 guard let instance else {
                     restoreSession = nil
@@ -243,8 +263,7 @@ final class FlowSoundService {
                     transition(.duckSkipped)
                     return
                 }
-                lastControlError = nil
-                lastControlSucceededAt = Date()
+                lastControlResult = .succeeded(Date())
                 transition(.duckCompleted)
                 if lastActivity == .quiet { scheduleRestore() }
             } catch {
@@ -264,7 +283,7 @@ final class FlowSoundService {
         currentTask = Task { [weak self] in
             guard let self else { return }
             do {
-                let instance = await session.adapter.instanceIdentifier()
+                let instance = try await session.adapter.verifiedInstanceIdentifier()
                 guard isCurrent(token) else { return }
                 guard instance == session.instance else {
                     relinquishControl()
@@ -273,8 +292,7 @@ final class FlowSoundService {
                 try await session.adapter.restore(progress, settings: operationSettings) { session.progress = $0 }
                 guard isCurrent(token) else { return }
                 restoreSession = nil
-                lastControlError = nil
-                lastControlSucceededAt = Date()
+                lastControlResult = .succeeded(Date())
                 transition(.restoreCompleted)
             } catch {
                 guard isCurrent(token) else { return }
@@ -329,13 +347,13 @@ final class FlowSoundService {
             do {
                 if let progress = session.progress,
                    let adapter = session.adapter as? any AbsoluteVolumeMusicControlAdapter,
-                   await adapter.instanceIdentifier() == session.instance {
-                    try await adapter.restoreVolumeOnly(progress)
+                   (try? await adapter.verifiedInstanceIdentifier()) == session.instance {
+                    try await adapter.restoreVolumeOnly(progress) { session.progress = $0 }
+                    if restoreSession === session { lastControlResult = .succeeded(Date()) }
                 }
                 session.progress = nil
                 guard restoreSession === session else { return }
                 restoreSession = nil
-                lastControlError = nil
                 if case .error = state, monitorStatus == .running {
                     self.retry()
                 } else if state == .pausedByFlowSound || state == .awaitingRecovery {
@@ -348,7 +366,7 @@ final class FlowSoundService {
             } catch {
                 FlowSoundDiagnostics.log("Volume restore failed: \(error.localizedDescription)")
                 guard restoreSession === session else { return }
-                lastControlError = error.localizedDescription
+                lastControlResult = .failed(error.localizedDescription)
                 if state != .disabled { transition(.failed(error.localizedDescription)) }
             }
         }
@@ -360,15 +378,12 @@ final class FlowSoundService {
 
     private func relinquishControl() {
         restoreSession = nil
+        lastControlResult = .relinquished
         if case .error = state, monitorStatus == .running {
             retry()
         } else {
             transition(.controlRelinquished)
         }
-        lastControlError = FlowSoundLanguage.current == .simplifiedChinese
-            ? "已保留播放器当前的播放状态和音量。"
-            : "FlowSound has released control of the player."
-        onStateChanged?(state)
     }
 
     private func controlFailed(_ error: Error, token: UUID) async {
@@ -378,9 +393,9 @@ final class FlowSoundService {
             // a slider we can still identify as ours, even if the player is now paused.
             if let session = restoreSession, let progress = session.progress,
                let adapter = session.adapter as? any AbsoluteVolumeMusicControlAdapter,
-               await adapter.instanceIdentifier() == session.instance {
+               (try? await adapter.verifiedInstanceIdentifier()) == session.instance {
                 guard isCurrent(token) else { return }
-                do { try await adapter.restoreVolumeOnly(progress) }
+                do { try await adapter.restoreVolumeOnly(progress) { session.progress = $0 } }
                 catch MusicControlAdapterError.userIntervened { /* The user also moved the slider. */ }
                 catch {
                     if isCurrent(token) { fail(error) }
@@ -394,7 +409,7 @@ final class FlowSoundService {
     }
 
     private func fail(_ error: Error) {
-        lastControlError = error.localizedDescription
+        lastControlResult = .failed(error.localizedDescription)
         FlowSoundDiagnostics.log("Music control failed: \(error.localizedDescription)")
         transition(.failed(error.localizedDescription))
     }

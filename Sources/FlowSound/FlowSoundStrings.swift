@@ -86,6 +86,7 @@ enum FlowSoundStrings {
         case restoreNotScheduled
         case restoreCountdown(Int)
         case automationSucceeded(String)
+        case automationRelinquished
         case diagnosticFailure(String)
         case aboutDetail
         case aboutTitle
@@ -260,6 +261,8 @@ enum FlowSoundStrings {
             "No restore scheduled"
         case .restoreCountdown(let seconds):
             "Restoring in \(seconds) seconds"
+        case .automationRelinquished:
+            "Automatic control ended after the player state or volume changed."
         case .automationSucceeded(let time):
             "Last successful command: \(time)"
         case .diagnosticFailure(let message):
@@ -521,6 +524,8 @@ enum FlowSoundStrings {
             "尚未安排恢复"
         case .restoreCountdown(let seconds):
             "将在 \(seconds) 秒后恢复"
+        case .automationRelinquished:
+            "播放器状态或音量已改变，自动控制已结束。"
         case .automationSucceeded(let time):
             "最近命令成功：\(time)"
         case .diagnosticFailure(let message):
