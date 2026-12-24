@@ -289,6 +289,7 @@ struct ApplicationRulePresentation {
         case "com.apple.iTunes": "iTunes"
         case "com.spotify.client": "Spotify"
         case "com.netease.163music": localized("NetEase Cloud Music", "网易云音乐")
+        case "com.tencent.QQMusicMac": localized("QQ Music", "QQ音乐")
         case "com.flowsound.FlowSound": "FlowSound"
         default: nil
         }

@@ -34,6 +34,23 @@ import Testing
     #expect(NeteaseCloudMusicControlAdapter.playbackState(forMenuItemTitle: "播放") == .paused)
 }
 
+@Test func qqMusicAdapterDeclaresExperimentalPlaybackOnlyCapabilities() {
+    let adapter = QQMusicControlAdapter()
+
+    #expect(adapter.descriptor.supportLevel == .experimental)
+    #expect(adapter.descriptor.displayName == "QQ Music")
+    #expect(adapter.descriptor.capabilities.playbackState == .menuState)
+    #expect(adapter.descriptor.capabilities.volumeControl == .unavailable)
+    #expect(adapter.descriptor.bundleIdentifiers == ["com.tencent.QQMusicMac"])
+}
+
+@Test func qqMusicPlaybackStateSupportsEnglishAndChineseMenuTitles() {
+    #expect(QQMusicControlAdapter.playbackState(forMenuItemTitle: "Pause") == .playing)
+    #expect(QQMusicControlAdapter.playbackState(forMenuItemTitle: "暂停") == .playing)
+    #expect(QQMusicControlAdapter.playbackState(forMenuItemTitle: "Play") == .paused)
+    #expect(QQMusicControlAdapter.playbackState(forMenuItemTitle: "播放") == .paused)
+}
+
 @Test @MainActor func restoreVolumeIsPreservedWhenRestoreIsInterruptedByNewAudio() async throws {
     var settings = FlowSoundSettings.defaults
     settings.quietDuration = 0.05

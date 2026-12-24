@@ -97,6 +97,16 @@ final class MusicAdapterProfileStore {
             volumeControlCapability: .unavailable,
             permissions: ["Automation", "Accessibility"],
             notes: "Reads the English or Simplified Chinese Controls menu to pause and resume playback. The player's volume stays at the user's setting."
+        ),
+        MusicAdapterProfile(
+            id: "community.qq-music.menu-tap",
+            displayName: "QQ Music",
+            supportLevel: .experimental,
+            bundleIdentifiers: ["com.tencent.QQMusicMac"],
+            playbackStateCapability: .menuState,
+            volumeControlCapability: .unavailable,
+            permissions: ["Automation", "Accessibility"],
+            notes: "Searches the QQ Music menu bar for the playback control menu (Chinese or English) to pause and resume playback. The player's volume stays at the user's setting."
         )
     ]
 }

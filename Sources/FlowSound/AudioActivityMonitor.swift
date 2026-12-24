@@ -15,17 +15,24 @@ enum AudioMonitorStatus: Sendable, Equatable {
 
 protocol AudioActivityMonitor: AnyObject {
     @MainActor var onActivityChanged: (@MainActor (AudioActivity) -> Void)? { get set }
+    @MainActor var onQuietDetected: (@MainActor (_ elapsedQuiet: TimeInterval) -> Void)? { get set }
     @MainActor var onStatusChanged: (@MainActor (AudioMonitorStatus) -> Void)? { get set }
 
     @MainActor func start(settings: FlowSoundSettings) async throws
     @MainActor func stop()
+    @MainActor func isAudioCurrentlyQuiet() -> Bool
 }
 
 extension AudioActivityMonitor {
+    @MainActor var onQuietDetected: (@MainActor (_ elapsedQuiet: TimeInterval) -> Void)? {
+        get { nil }
+        set { }
+    }
     @MainActor var onStatusChanged: (@MainActor (AudioMonitorStatus) -> Void)? {
         get { nil }
         set { }
     }
+    @MainActor func isAudioCurrentlyQuiet() -> Bool { false }
 }
 
 protocol SimulatableAudioActivityMonitor: AudioActivityMonitor {

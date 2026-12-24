@@ -195,7 +195,7 @@ final class PreferencesWindowController: NSObject, NSToolbarDelegate, NSWindowDe
     func windowDidResize(_ notification: Notification) { refreshTabDocumentHeights() }
     private func resizeWindowForPane() {
         guard let window else { return }
-        let height = selectedTab.contentHeight + (selectedTab == .general && selectedMusicPlayer() == .neteaseCloudMusic ? 110 : 0)
+        let height = selectedTab.contentHeight + (selectedTab == .general && selectedMusicPlayer().requiresAccessibility ? 110 : 0)
         let size = NSSize(width: Layout.width, height: height)
         var frame = window.frameRect(forContentRect: NSRect(origin: .zero, size: size))
         let available = (window.screen ?? NSScreen.main)?.visibleFrame
@@ -256,7 +256,7 @@ final class PreferencesWindowController: NSObject, NSToolbarDelegate, NSWindowDe
             localized("FlowSound gently pauses your music when another app needs your attention.", "其他应用发声时，FlowSound 会轻柔地暂停音乐。")))
         content.addArrangedSubview(makeSection(title: localized("Music", "音乐"), help: "", rows: [makeMusicPlayerRow()]))
         let experimental = makeSection(title: localized("Experimental integration", "实验性支持"),
-            help: localized("FlowSound uses Accessibility to pause and resume Netease at the volume you choose.", "FlowSound 通过辅助功能暂停和继续播放网易云音乐，并保留你设置的音量。"),
+            help: localized("FlowSound uses Accessibility to pause and resume this player while keeping your player volume unchanged. QQ Music also supports smooth Core Audio fading during transitions.", "FlowSound 通过辅助功能暂停和继续播放此播放器并保留原音量；QQ 音乐还支持基于 CoreAudio 的平滑淡入淡出过渡。"),
             rows: [makeAccessibilitySettingsRow()])
         experimentalSection = experimental
         content.addArrangedSubview(experimental)
@@ -984,7 +984,7 @@ final class PreferencesWindowController: NSObject, NSToolbarDelegate, NSWindowDe
 
     @objc private func musicPlayerChanged() {
         markDraftChanged()
-        experimentalSection?.isHidden = selectedMusicPlayer() != .neteaseCloudMusic
+        experimentalSection?.isHidden = !selectedMusicPlayer().requiresAccessibility
         if selectedTab == .general { resizeWindowForPane() }
         refreshApplicationRulesSummary()
         refreshRecentAudioSources()

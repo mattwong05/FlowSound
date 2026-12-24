@@ -68,6 +68,7 @@ final class FlowSoundService {
         self.musicAdapter = musicAdapter
         self.activityMonitor = activityMonitor
         activityMonitor.onActivityChanged = { [weak self] in self?.handle($0) }
+        activityMonitor.onQuietDetected = { [weak self] elapsed in self?.handle(.quiet, elapsedQuiet: elapsed) }
         activityMonitor.onStatusChanged = { [weak self] in self?.monitorStatusChanged($0) }
     }
 
@@ -90,6 +91,8 @@ final class FlowSoundService {
         monitorGeneration = UUID()
         monitorTask?.cancel()
         activityMonitor.stop()
+        musicAdapter.stopTransientAudio()
+        restoreSession?.adapter.stopTransientAudio()
         monitorStatus = .stopped
         lastActivity = nil
         transition(.disable)
@@ -170,7 +173,7 @@ final class FlowSoundService {
         }
     }
 
-    private func handle(_ activity: AudioActivity) {
+    private func handle(_ activity: AudioActivity, elapsedQuiet: TimeInterval = 0) {
         guard state != .disabled, monitorStatus == .running else { return }
         lastActivity = activity
         guard cleanupCount == 0 else { return }
@@ -181,7 +184,9 @@ final class FlowSoundService {
             transition(.watchedAudioStarted)
             startDucking()
         case .quiet:
-            if quietSince == nil { quietSince = .now }
+            if quietSince == nil {
+                quietSince = ContinuousClock.now.advanced(by: .seconds(-max(0, elapsedQuiet)))
+            }
             guard state == .ducking || state == .pausedByFlowSound || state == .awaitingRecovery else { return }
             scheduleRestore()
         }
@@ -254,7 +259,15 @@ final class FlowSoundService {
                     session = RestoreSession(player: player, instance: instance, adapter: adapter.bound(to: instance))
                     restoreSession = session
                 }
-                let owned = try await session.adapter.duck(settings: operationSettings, previous: session.progress) {
+                let owned = try await session.adapter.duck(
+                    settings: operationSettings,
+                    previous: session.progress,
+                    isAudioStillActive: { [weak self] in
+                        guard let self else { return true }
+                        if self.lastActivity == .quiet { return false }
+                        return !self.activityMonitor.isAudioCurrentlyQuiet()
+                    }
+                ) {
                     session.progress = $0
                 }
                 guard isCurrent(token) else { return }
@@ -377,6 +390,7 @@ final class FlowSoundService {
     }
 
     private func relinquishControl() {
+        FlowSoundDiagnostics.log("Control relinquished for \(musicAdapter.playerName) (state=\(state.label(playerName: musicAdapter.playerName)))")
         restoreSession = nil
         lastControlResult = .relinquished
         if case .error = state, monitorStatus == .running {

@@ -44,6 +44,14 @@ struct AudioSignalDetector {
         lastAudibleAt = nil
         hasReportedState = true
     }
+
+    /// Real-time silence probe used to skip unnecessary pause->play bounces for short audio.
+    func isQuietCandidate(forAtLeast duration: TimeInterval, now: TimeInterval) -> Bool {
+        guard let quietCandidateStartedAt, let lastSampleAt, now - lastSampleAt <= 1.0 else {
+            return false
+        }
+        return now - quietCandidateStartedAt >= duration
+    }
 }
 
 /// Only successive, complete HAL queries can establish that the monitored sources have stopped.
