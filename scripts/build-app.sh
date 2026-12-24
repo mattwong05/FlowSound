@@ -85,7 +85,17 @@ plutil -lint "$STAGED_APP/Contents/Info.plist"
 for asset in "$ROOT_DIR"/Assets/*.png(N) "$ROOT_DIR"/Assets/*.icns(N); do
     cp "$asset" "$RESOURCES_DIR/"
 done
-codesign --force --entitlements "$ROOT_DIR/packaging/FlowSound.entitlements" --sign - "$STAGED_APP"
+SIGN_IDENTITY="${CODESIGN_IDENTITY:-}"
+if [[ -z "$SIGN_IDENTITY" ]]; then
+    SIGN_IDENTITY="$(security find-identity -v -p codesigning 2>/dev/null | awk '/Apple Development:/ {print $2; exit}')"
+fi
+if [[ -z "$SIGN_IDENTITY" ]]; then
+    SIGN_IDENTITY='-'
+    print -- 'Using ad-hoc code signing (set CODESIGN_IDENTITY to keep macOS permissions across rebuilds).'
+else
+    print -- "Using code signing identity: $SIGN_IDENTITY"
+fi
+codesign --force --entitlements "$ROOT_DIR/packaging/FlowSound.entitlements" --sign "$SIGN_IDENTITY" "$STAGED_APP"
 codesign --verify --deep --strict "$STAGED_APP"
 
 # Retain the previous local bundle if building or validation fails.
