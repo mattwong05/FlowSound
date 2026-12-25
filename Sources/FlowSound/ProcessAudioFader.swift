@@ -87,10 +87,11 @@ final class ProcessAudioFader: @unchecked Sendable {
     private var aggregateDeviceID = AudioObjectID(kAudioObjectUnknown)
     private var ioProcID: AudioDeviceIOProcID?
     private var sampleRate: Double = 48_000
+    private var activeOutputChannels: UInt32 = 0
     private var isActive = false
     private var activeBundleIDs: Set<String> = []
     private var activeOutputDeviceID = AudioObjectID(kAudioObjectUnknown)
-    private var deviceChangeListener: AudioObjectPropertyListenerBlock?
+    private var deviceListeners: [(AudioObjectID, AudioObjectPropertyAddress, AudioObjectPropertyListenerBlock)] = []
 
     deinit {
         stopSync()
@@ -103,10 +104,14 @@ final class ProcessAudioFader: @unchecked Sendable {
             do {
                 let targetSet = Set(bundleIdentifiers)
                 let currentOutputID = (try? readDefaultOutputDeviceID()) ?? AudioObjectID(kAudioObjectUnknown)
+                let currentFormat = (currentOutputID != kAudioObjectUnknown)
+                    ? (try? readStreamFormat(objectID: currentOutputID, selector: kAudioDevicePropertyStreamFormat, scope: kAudioObjectPropertyScopeOutput))
+                    : nil
                 let matchingObjects = (try? processObjectIDs(matching: targetSet)) ?? []
                 if isActive,
                    activeBundleIDs == targetSet,
                    activeOutputDeviceID == currentOutputID,
+                   currentFormat.map({ abs($0.mSampleRate - sampleRate) < 1.0 && $0.mChannelsPerFrame == activeOutputChannels }) ?? true,
                    !matchingObjects.isEmpty {
                     // Reuse the live tap without rebuilding the Bluetooth/CoreAudio graph.
                     return
@@ -264,7 +269,8 @@ final class ProcessAudioFader: @unchecked Sendable {
         isActive = true
         activeBundleIDs = Set(bundleIdentifiers)
         activeOutputDeviceID = outputDeviceID
-        installDeviceChangeListenerIfNeeded()
+        activeOutputChannels = outFormat.mChannelsPerFrame
+        installDeviceChangeListeners(outputDeviceID: outputDeviceID)
 
         FlowSoundDiagnostics.log(
             "ProcessAudioFader started (keep-alive) for \(bundleIdentifiers.joined(separator: ",")) " +
@@ -275,42 +281,56 @@ final class ProcessAudioFader: @unchecked Sendable {
         )
     }
 
-    private func installDeviceChangeListenerIfNeeded() {
-        guard deviceChangeListener == nil else { return }
-        var address = AudioObjectPropertyAddress(
-            mSelector: kAudioHardwarePropertyDefaultOutputDevice,
-            mScope: kAudioObjectPropertyScopeGlobal,
-            mElement: kAudioObjectPropertyElementMain
-        )
-        let block: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+    private func installDeviceChangeListeners(outputDeviceID: AudioObjectID) {
+        removeDeviceChangeListeners()
+        let resetBlock: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
             guard let self else { return }
             self.lifecycleQueue.async { [weak self] in
                 guard let self, self.isActive else { return }
                 let newOutput = (try? self.readDefaultOutputDeviceID()) ?? AudioObjectID(kAudioObjectUnknown)
-                if newOutput != self.activeOutputDeviceID {
-                    FlowSoundDiagnostics.log("ProcessAudioFader output device changed (\(self.activeOutputDeviceID) -> \(newOutput)); resetting tap")
+                let newFormat = (newOutput != kAudioObjectUnknown)
+                    ? (try? self.readStreamFormat(objectID: newOutput, selector: kAudioDevicePropertyStreamFormat, scope: kAudioObjectPropertyScopeOutput))
+                    : nil
+                let formatChanged = newFormat.map {
+                    abs($0.mSampleRate - self.sampleRate) >= 1.0 || $0.mChannelsPerFrame != self.activeOutputChannels
+                } ?? false
+                if newOutput != self.activeOutputDeviceID || formatChanged {
+                    FlowSoundDiagnostics.log(
+                        "ProcessAudioFader output changed (dev \(self.activeOutputDeviceID)->\(newOutput), " +
+                        "sr \(Int(self.sampleRate))->\(Int(newFormat?.mSampleRate ?? 0)), " +
+                        "ch \(self.activeOutputChannels)->\(newFormat?.mChannelsPerFrame ?? 0)); resetting tap"
+                    )
                     self.stopOnQueue()
                 }
             }
         }
-        if AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, lifecycleQueue, block) == noErr {
-            deviceChangeListener = block
+
+        let targets: [(AudioObjectID, AudioObjectPropertySelector, AudioObjectPropertyScope)] = [
+            (AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyDefaultOutputDevice, kAudioObjectPropertyScopeGlobal),
+            (outputDeviceID, kAudioDevicePropertyNominalSampleRate, kAudioObjectPropertyScopeGlobal),
+            (outputDeviceID, kAudioDevicePropertyStreamFormat, kAudioObjectPropertyScopeOutput)
+        ]
+        for (objectID, selector, scope) in targets {
+            var address = AudioObjectPropertyAddress(
+                mSelector: selector,
+                mScope: scope,
+                mElement: kAudioObjectPropertyElementMain
+            )
+            if AudioObjectAddPropertyListenerBlock(objectID, &address, lifecycleQueue, resetBlock) == noErr {
+                deviceListeners.append((objectID, address, resetBlock))
+            }
         }
     }
 
-    private func removeDeviceChangeListener() {
-        guard let block = deviceChangeListener else { return }
-        var address = AudioObjectPropertyAddress(
-            mSelector: kAudioHardwarePropertyDefaultOutputDevice,
-            mScope: kAudioObjectPropertyScopeGlobal,
-            mElement: kAudioObjectPropertyElementMain
-        )
-        AudioObjectRemovePropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, lifecycleQueue, block)
-        deviceChangeListener = nil
+    private func removeDeviceChangeListeners() {
+        for (objectID, var address, block) in deviceListeners {
+            AudioObjectRemovePropertyListenerBlock(objectID, &address, lifecycleQueue, block)
+        }
+        deviceListeners.removeAll()
     }
 
     private func stopOnQueue() {
-        removeDeviceChangeListener()
+        removeDeviceChangeListeners()
         if let ioProcID, aggregateDeviceID != kAudioObjectUnknown {
             AudioDeviceStop(aggregateDeviceID, ioProcID)
             AudioDeviceDestroyIOProcID(aggregateDeviceID, ioProcID)
@@ -327,6 +347,7 @@ final class ProcessAudioFader: @unchecked Sendable {
         isActive = false
         activeBundleIDs.removeAll()
         activeOutputDeviceID = AudioObjectID(kAudioObjectUnknown)
+        activeOutputChannels = 0
     }
 
     private static func isSupportedFloatPCM(_ format: AudioStreamBasicDescription) -> Bool {

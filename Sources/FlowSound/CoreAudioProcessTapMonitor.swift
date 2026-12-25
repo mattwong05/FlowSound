@@ -33,6 +33,9 @@ final class CoreAudioProcessTapMonitor: SimulatableAudioActivityMonitor, @unchec
     private var captureHealth = AudioCaptureHealth()
     private var usingProcessFallback = false
     private var hasVerifiedIdle = false
+    private var hasActiveCallInput = false
+    private var callInputStartedAt: TimeInterval?
+    private var lastCallInputLogAt: TimeInterval = 0
     private var outputObservation = OutputProcessObservation()
     private var legacyProcessIDs: Set<AudioObjectID> = []
     private var recoveryWork: DispatchWorkItem?
@@ -110,6 +113,8 @@ final class CoreAudioProcessTapMonitor: SimulatableAudioActivityMonitor, @unchec
             guard let self, self.callbackGeneration.isCurrent(requestID) else { return }
             self.sessionID = requestID
             self.wantsMonitoring = false
+            self.hasActiveCallInput = false
+            self.callInputStartedAt = nil
             self.cleanupOnQueue()
             self.emitStatus(.stopped)
         }
@@ -234,6 +239,8 @@ final class CoreAudioProcessTapMonitor: SimulatableAudioActivityMonitor, @unchec
         try check(AudioDeviceStart(aggregateDeviceID, ioProcID), operation: "AudioDeviceStart")
         isRunning = true
         detector = AudioSignalDetector()
+        hasActiveCallInput = false
+        callInputStartedAt = nil
         currentQuietLock.withLock { $0 = false }
         lastPCMSampleAt = nil
         usingProcessFallback = false
@@ -315,6 +322,10 @@ final class CoreAudioProcessTapMonitor: SimulatableAudioActivityMonitor, @unchec
         guard isRunning else { return }
         pollRunningOutputProcessesIfNeeded()
         let now = ProcessInfo.processInfo.systemUptime
+        if hasActiveCallInput {
+            currentQuietLock.withLock { $0 = false }
+            return
+        }
         if outputObservation.confirmsIdle(now: now),
            lastPCMSampleAt.map({ now - $0 >= FlowSoundConstants.monitorQuietReleaseDuration }) ?? true {
             if !hasVerifiedIdle {
@@ -375,6 +386,10 @@ final class CoreAudioProcessTapMonitor: SimulatableAudioActivityMonitor, @unchec
     }
 
     private func recordAudioSignal(rms: Double, now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+        if hasActiveCallInput {
+            currentQuietLock.withLock { $0 = false }
+            return
+        }
         if let activity = detector.record(rms: rms, threshold: settings.activeThreshold, activeDuration: settings.activeDuration, now: now) {
             if usingProcessFallback { emitStatus(.running) }
             emit(activity, force: true, elapsedQuiet: activity == .quiet ? FlowSoundConstants.monitorQuietReleaseDuration : 0)
@@ -468,14 +483,19 @@ final class CoreAudioProcessTapMonitor: SimulatableAudioActivityMonitor, @unchec
         lastPollAt = now
 
         do {
-            let outputProcesses = try runningOutputProcesses()
+            let inventory = try runningAudioProcesses()
+            let outputProcesses = inventory.outputs
             recordRecentAudioSources(outputProcesses, now: now)
             let watched = Set(expandedWatchedBundleIdentifiers)
             let excluded = Set(excludedBundleIdentifiers)
             let matches = outputProcesses.filter {
                 isWatchedProcess(bundleID: $0.bundleID, watched: watched, excluded: excluded)
             }
-            outputObservation.record(hasOutput: !matches.isEmpty, now: now)
+            let inputMatches = inventory.inputs.filter {
+                isWatchedProcess(bundleID: $0.bundleID, watched: watched, excluded: excluded)
+            }
+            updateCallInputState(matches: inputMatches, now: now)
+            outputObservation.record(hasOutput: !matches.isEmpty || hasActiveCallInput, now: now)
             guard !matches.isEmpty else { return }
 
             if now - lastMatchedProcessLogAt >= 3.0 {
@@ -502,20 +522,62 @@ final class CoreAudioProcessTapMonitor: SimulatableAudioActivityMonitor, @unchec
         }
     }
 
-    private func runningOutputProcesses() throws -> [AudioProcessSnapshot] {
+    private func updateCallInputState(matches: [AudioProcessSnapshot], now: TimeInterval) {
+        guard !matches.isEmpty else {
+            if hasActiveCallInput || callInputStartedAt != nil {
+                if hasActiveCallInput {
+                    FlowSoundDiagnostics.log("Core Audio active call input ended")
+                }
+                hasActiveCallInput = false
+                callInputStartedAt = nil
+                // Reset detector so post-call silence cleanly drives a normal restore.
+                detector = AudioSignalDetector()
+            }
+            return
+        }
+
+        if callInputStartedAt == nil {
+            callInputStartedAt = now
+        }
+        let elapsed = now - (callInputStartedAt ?? now)
+        let holdThreshold = max(0.5, settings.activeDuration)
+        if !hasActiveCallInput, elapsed >= holdThreshold {
+            hasActiveCallInput = true
+            hasVerifiedIdle = false
+            currentQuietLock.withLock { $0 = false }
+            let description = matches.map { "\($0.bundleID)(pid=\($0.pid))" }.joined(separator: ", ")
+            FlowSoundDiagnostics.log("Core Audio active call input detected: \(description)")
+            emit(.active, force: true)
+            lastCallInputLogAt = now
+        } else if hasActiveCallInput {
+            currentQuietLock.withLock { $0 = false }
+            if now - lastCallInputLogAt >= 10.0 {
+                lastCallInputLogAt = now
+                let description = matches.map { "\($0.bundleID)(pid=\($0.pid))" }.joined(separator: ", ")
+                FlowSoundDiagnostics.log("Core Audio active call input ongoing: \(description)")
+            }
+        }
+    }
+
+    private func runningAudioProcesses() throws -> (outputs: [AudioProcessSnapshot], inputs: [AudioProcessSnapshot]) {
         let processIDs = try readAudioObjectIDArray(
             objectID: AudioObjectID(kAudioObjectSystemObject),
             selector: kAudioHardwarePropertyProcessObjectList
         )
 
-        var matches: [AudioProcessSnapshot] = []
+        var outputs: [AudioProcessSnapshot] = []
+        var inputs: [AudioProcessSnapshot] = []
         for processID in processIDs {
-            guard try readProcessIsRunningOutput(processID) else { continue }
-            let bundleID = try readProcessBundleID(processID)
+            let isOutput = (try? readProcessIsRunningOutput(processID)) ?? false
+            let isInput = (try? readProcessIsRunningInput(processID)) ?? false
+            guard isOutput || isInput else { continue }
+            guard let bundleID = try? readProcessBundleID(processID) else { continue }
             let pid = (try? readProcessPID(processID)) ?? 0
-            matches.append(AudioProcessSnapshot(pid: pid, bundleID: bundleID))
+            let snapshot = AudioProcessSnapshot(pid: pid, bundleID: bundleID)
+            if isOutput { outputs.append(snapshot) }
+            if isInput { inputs.append(snapshot) }
         }
-        return matches
+        return (outputs, inputs)
     }
 
     private func recordRecentAudioSources(_ snapshots: [AudioProcessSnapshot], now: TimeInterval) {
@@ -631,6 +693,21 @@ final class CoreAudioProcessTapMonitor: SimulatableAudioActivityMonitor, @unchec
             operation: "AudioObjectGetPropertyData(kAudioProcessPropertyIsRunningOutput)"
         )
         return isRunningOutput != 0
+    }
+
+    private func readProcessIsRunningInput(_ processID: AudioObjectID) throws -> Bool {
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioProcessPropertyIsRunningInput,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var isRunningInput: UInt32 = 0
+        var size = UInt32(MemoryLayout<UInt32>.size)
+        try check(
+            AudioObjectGetPropertyData(processID, &address, 0, nil, &size, &isRunningInput),
+            operation: "AudioObjectGetPropertyData(kAudioProcessPropertyIsRunningInput)"
+        )
+        return isRunningInput != 0
     }
 
     private func readTapUID(_ tapID: AudioObjectID) throws -> String {
