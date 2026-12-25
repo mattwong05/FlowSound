@@ -162,25 +162,28 @@ final class StatusMenuController {
         return NSImage(contentsOf: url)
     }
 
+    private var lastStatusIconName: String?
+
     private func updateStatusIcon(for state: DuckingState) {
         let resourceName = state == .disabled ? "FlowSoundMenuBarInactiveTemplate" : "FlowSoundMenuBarActiveTemplate"
-        guard let button = statusItem.button else { return }
+        guard resourceName != lastStatusIconName, let button = statusItem.button else { return }
 
         if let image = NSImage(named: resourceName) ?? loadBundledImage(named: resourceName) {
             image.isTemplate = true
             image.size = NSSize(width: 22, height: 16)
             button.image = image
-            FlowSoundDiagnostics.log("loaded \(resourceName) status image")
+            lastStatusIconName = resourceName
         } else if let legacyImage = NSImage(named: "FlowSoundMenuBarTemplate") ?? loadBundledImage(named: "FlowSoundMenuBarTemplate") {
             legacyImage.isTemplate = true
             legacyImage.size = NSSize(width: 22, height: 16)
             button.image = legacyImage
-            FlowSoundDiagnostics.log("loaded legacy FlowSoundMenuBarTemplate status image")
+            lastStatusIconName = "FlowSoundMenuBarTemplate"
         } else if let image = NSImage(systemSymbolName: "music.note", accessibilityDescription: "FlowSound") {
             image.isTemplate = true
             button.image = image
-            FlowSoundDiagnostics.log("loaded music.note fallback status image")
+            lastStatusIconName = "music.note"
         } else {
+            lastStatusIconName = "text-only"
             FlowSoundDiagnostics.log("using text-only status item")
         }
     }

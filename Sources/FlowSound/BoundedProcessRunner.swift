@@ -142,5 +142,12 @@ enum MusicAutomationScript {
         )
     }
 
+    static func runQQMusic(_ command: QQMusicScriptCommand) async throws -> String {
+        guard let executable = Bundle.main.executableURL else { throw Failure.missingExecutable }
+        return try await BoundedProcessRunner.shared.run(
+            executable: executable, arguments: [helperArgument, "qqmusic", command.rawValue]
+        )
+    }
+
     private enum Failure: Error { case missingExecutable }
 }

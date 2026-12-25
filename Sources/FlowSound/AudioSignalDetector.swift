@@ -14,7 +14,11 @@ struct AudioSignalDetector {
         guard rms.isFinite, rms >= 0 else { return nil }
         if let lastSampleAt, now - lastSampleAt > 1.0 { quietCandidateStartedAt = nil }
         lastSampleAt = now
-        if rms >= threshold {
+        // 触发仍使用完整 threshold 防底噪误触；已活跃后改用较低保持阈值，避免轻声片段误触发恢复。
+        let effectiveThreshold = activity == .active
+            ? threshold * FlowSoundConstants.activeReleaseThresholdRatio
+            : threshold
+        if rms >= effectiveThreshold {
             quietCandidateStartedAt = nil
             if let lastAudibleAt, now - lastAudibleAt > FlowSoundConstants.activeCandidateResetDuration, activity != .active {
                 candidateStartedAt = nil
@@ -44,6 +48,14 @@ struct AudioSignalDetector {
         lastAudibleAt = nil
         hasReportedState = true
     }
+
+    /// Real-time silence probe used to skip unnecessary pause->play bounces for short audio.
+    func isQuietCandidate(forAtLeast duration: TimeInterval, now: TimeInterval) -> Bool {
+        guard let quietCandidateStartedAt, let lastSampleAt, now - lastSampleAt <= 1.0 else {
+            return false
+        }
+        return now - quietCandidateStartedAt >= duration
+    }
 }
 
 /// Only successive, complete HAL queries can establish that the monitored sources have stopped.
@@ -60,8 +72,12 @@ struct OutputProcessObservation {
     }
 
     func confirmsIdle(now: TimeInterval) -> Bool {
+        confirmsIdle(forAtLeast: FlowSoundConstants.monitorQuietReleaseDuration, now: now)
+    }
+
+    func confirmsIdle(forAtLeast duration: TimeInterval, now: TimeInterval) -> Bool {
         guard let idleSince, let observedAt, now - observedAt <= 1 else { return false }
-        return now - idleSince >= FlowSoundConstants.monitorQuietReleaseDuration
+        return now - idleSince >= duration
     }
 }
 

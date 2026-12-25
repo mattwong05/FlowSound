@@ -18,6 +18,7 @@ enum ControlledMusicPlayer: String, Sendable, Equatable, CaseIterable {
     case appleMusic
     case spotify
     case neteaseCloudMusic
+    case qqMusic
 
     var displayName: String {
         switch self {
@@ -27,6 +28,8 @@ enum ControlledMusicPlayer: String, Sendable, Equatable, CaseIterable {
             "Spotify"
         case .neteaseCloudMusic:
             "Netease Cloud Music"
+        case .qqMusic:
+            "QQ Music"
         }
     }
 
@@ -38,6 +41,8 @@ enum ControlledMusicPlayer: String, Sendable, Equatable, CaseIterable {
             "Spotify"
         case .neteaseCloudMusic:
             "NeteaseMusic"
+        case .qqMusic:
+            "QQMusic"
         }
     }
 
@@ -49,6 +54,8 @@ enum ControlledMusicPlayer: String, Sendable, Equatable, CaseIterable {
             ["com.spotify.client"]
         case .neteaseCloudMusic:
             ["com.netease.163music"]
+        case .qqMusic:
+            ["com.tencent.QQMusicMac"]
         }
     }
 
@@ -56,8 +63,17 @@ enum ControlledMusicPlayer: String, Sendable, Equatable, CaseIterable {
         switch self {
         case .appleMusic, .spotify:
             .official
-        case .neteaseCloudMusic:
+        case .neteaseCloudMusic, .qqMusic:
             .experimental
+        }
+    }
+
+    var requiresAccessibility: Bool {
+        switch self {
+        case .appleMusic, .spotify:
+            false
+        case .neteaseCloudMusic, .qqMusic:
+            true
         }
     }
 }
@@ -102,7 +118,7 @@ struct FlowSoundSettings: Sendable, Equatable {
         activeDuration: 1.0,
         quietDuration: 3.0,
         fadeOutDuration: 2.0,
-        fadeInDuration: 2.0
+        fadeInDuration: 0.8
     )
 
     static let safariAudioBundleIdentifiers = [

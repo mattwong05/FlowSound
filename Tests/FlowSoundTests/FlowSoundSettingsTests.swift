@@ -27,7 +27,7 @@ import Testing
     #expect(FlowSoundSettings.defaults.activeDuration == 1.0)
     #expect(FlowSoundSettings.defaults.quietDuration == 3.0)
     #expect(FlowSoundSettings.defaults.fadeOutDuration == 2.0)
-    #expect(FlowSoundSettings.defaults.fadeInDuration == 2.0)
+    #expect(FlowSoundSettings.defaults.fadeInDuration == 0.8)
 }
 
 @Test func emptyWatchedBundleIdentifiersRemainEmpty() {
@@ -211,7 +211,7 @@ import Testing
     #expect(settings.activeDuration == 1.0)
     #expect(settings.quietDuration == 3.0)
     #expect(settings.fadeOutDuration == 2.0)
-    #expect(settings.fadeInDuration == 2.0)
+    #expect(settings.fadeInDuration == 0.8)
 }
 
 @MainActor

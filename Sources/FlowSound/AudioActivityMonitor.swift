@@ -5,6 +5,13 @@ enum AudioActivity: Sendable, Equatable {
     case quiet
 }
 
+enum QuietReason: Sendable, Equatable {
+    /// 仍有受监听进程在输出音频，仅采样持续低于保持阈值（如视频中间静音）。
+    case signalQuiet
+    /// 所有受监听进程均已确认停止音频输出（如语音播完、视频关闭）。
+    case sourceIdle
+}
+
 enum AudioMonitorStatus: Sendable, Equatable {
     case stopped
     case starting
@@ -15,17 +22,29 @@ enum AudioMonitorStatus: Sendable, Equatable {
 
 protocol AudioActivityMonitor: AnyObject {
     @MainActor var onActivityChanged: (@MainActor (AudioActivity) -> Void)? { get set }
+    @MainActor var onQuietDetected: (@MainActor (_ elapsedQuiet: TimeInterval) -> Void)? { get set }
+    @MainActor var onSourceIdleDetected: (@MainActor () -> Void)? { get set }
     @MainActor var onStatusChanged: (@MainActor (AudioMonitorStatus) -> Void)? { get set }
 
     @MainActor func start(settings: FlowSoundSettings) async throws
     @MainActor func stop()
+    @MainActor func isAudioCurrentlyQuiet() -> Bool
 }
 
 extension AudioActivityMonitor {
+    @MainActor var onQuietDetected: (@MainActor (_ elapsedQuiet: TimeInterval) -> Void)? {
+        get { nil }
+        set { }
+    }
+    @MainActor var onSourceIdleDetected: (@MainActor () -> Void)? {
+        get { nil }
+        set { }
+    }
     @MainActor var onStatusChanged: (@MainActor (AudioMonitorStatus) -> Void)? {
         get { nil }
         set { }
     }
+    @MainActor func isAudioCurrentlyQuiet() -> Bool { false }
 }
 
 protocol SimulatableAudioActivityMonitor: AudioActivityMonitor {

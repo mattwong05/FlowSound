@@ -209,10 +209,10 @@ final class StartupWindowController: NSObject, NSWindowDelegate {
         let result = service.lastControlResult
         automationLabel.stringValue = "\(settings.controlledMusicPlayer.displayName) · \(result.diagnosticDescription)"
         automationLabel.textColor = result.isFailure ? .systemRed : .labelColor
-        let accessibility: FlowSoundStrings.Key = settings.controlledMusicPlayer == .neteaseCloudMusic
+        let accessibility: FlowSoundStrings.Key = settings.controlledMusicPlayer.requiresAccessibility
             ? (AXIsProcessTrusted() ? .permissionAllowed : .permissionNotAllowed) : .permissionNotNeeded
         accessibilityLabel.stringValue = FlowSoundStrings.text(accessibility)
-        accessibilityButton?.isHidden = settings.controlledMusicPlayer != .neteaseCloudMusic
+        accessibilityButton?.isHidden = !settings.controlledMusicPlayer.requiresAccessibility
         if service.monitorStatus == .running, let observation = service.lastActivity {
             signalLabel.stringValue = FlowSoundStrings.text(observation == .active ? .diagnosticSignalActive : .diagnosticSignalQuiet)
         } else {

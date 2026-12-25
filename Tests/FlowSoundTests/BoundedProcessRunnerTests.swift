@@ -58,4 +58,6 @@ import Testing
 @Test func automationHelperRejectsArbitraryScripts() {
     #expect(NeteaseScriptCommand(rawValue: "do shell script \"anything\"") == nil)
     #expect(NeteaseScriptCommand(rawValue: "pause") == .pause)
+    #expect(QQMusicScriptCommand(rawValue: "do shell script \"anything\"") == nil)
+    #expect(QQMusicScriptCommand(rawValue: "pause") == .pause)
 }

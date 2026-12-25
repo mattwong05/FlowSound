@@ -14,6 +14,59 @@ import Testing
     #expect(detector.record(rms: 0, threshold: 0.1, activeDuration: 1, now: 3) == nil)
 }
 
+@Test func outputObservationSupportsConfigurableIdleDuration() {
+    var observation = OutputProcessObservation()
+    observation.record(hasOutput: false, now: 0)
+    observation.record(hasOutput: false, now: 0.5)
+    #expect(!observation.confirmsIdle(forAtLeast: 1.0, now: 0.9))
+    observation.record(hasOutput: false, now: 1.0)
+    #expect(observation.confirmsIdle(forAtLeast: 1.0, now: 1.0))
+    #expect(!observation.confirmsIdle(now: 1.0))
+    observation.record(hasOutput: true, now: 1.2)
+    #expect(!observation.confirmsIdle(forAtLeast: 1.0, now: 1.2))
+    observation.record(hasOutput: false, now: 1.5)
+    observation.record(hasOutput: nil, now: 2.0)
+    #expect(!observation.confirmsIdle(forAtLeast: 1.0, now: 2.6))
+}
+
+@Test func detectorUsesHysteresisToKeepQuietPassagesActive() {
+    var detector = AudioSignalDetector()
+    // 空闲时低于触发阈值（0.02）的轻声不应误触发。
+    #expect(detector.record(rms: 0.01, threshold: 0.02, activeDuration: 0.5, now: 0) == nil)
+    #expect(detector.record(rms: 0.01, threshold: 0.02, activeDuration: 0.5, now: 0.6) == nil)
+    #expect(detector.activity == .quiet)
+
+    // 超过触发阈值并持续够久后进入活跃状态。
+    #expect(detector.record(rms: 0.05, threshold: 0.02, activeDuration: 0.5, now: 1.0) == nil)
+    #expect(detector.record(rms: 0.05, threshold: 0.02, activeDuration: 0.5, now: 1.5) == .active)
+
+    // 活跃后轻声/弱环境音（高于保持阈值 0.005 但低于触发阈值 0.02）不应进入安静倒计时。
+    #expect(detector.record(rms: 0.008, threshold: 0.02, activeDuration: 0.5, now: 2.0) == nil)
+    #expect(!detector.isQuietCandidate(forAtLeast: 0.1, now: 2.0))
+    #expect(detector.record(rms: 0.008, threshold: 0.02, activeDuration: 0.5, now: 3.5) == nil)
+    #expect(detector.activity == .active)
+
+    // 真正低于保持阈值（< 0.005）后才累计安静时长，且需满 monitorQuietReleaseDuration 才释放。
+    #expect(detector.record(rms: 0.002, threshold: 0.02, activeDuration: 0.5, now: 4.0) == nil)
+    #expect(!detector.isQuietCandidate(forAtLeast: FlowSoundConstants.shortAudioQuietProbeDuration, now: 4.5))
+    #expect(detector.record(rms: 0.002, threshold: 0.02, activeDuration: 0.5, now: 4.8) == nil)
+    #expect(detector.isQuietCandidate(forAtLeast: FlowSoundConstants.shortAudioQuietProbeDuration, now: 4.8))
+    #expect(detector.record(rms: 0.002, threshold: 0.02, activeDuration: 0.5, now: 5.3) == .quiet)
+}
+
+@Test func detectorReportsEarlyQuietCandidateWithoutChangingConfirmedActivity() {
+    var detector = AudioSignalDetector()
+    #expect(detector.record(rms: 0.2, threshold: 0.1, activeDuration: 0.5, now: 0) == nil)
+    #expect(detector.record(rms: 0.2, threshold: 0.1, activeDuration: 0.5, now: 0.5) == .active)
+    #expect(detector.record(rms: 0, threshold: 0.1, activeDuration: 0.5, now: 0.6) == nil)
+    #expect(!detector.isQuietCandidate(forAtLeast: 0.3, now: 0.8))
+    #expect(detector.record(rms: 0, threshold: 0.1, activeDuration: 0.5, now: 0.91) == nil)
+    #expect(detector.isQuietCandidate(forAtLeast: 0.3, now: 0.91))
+    #expect(detector.activity == .active)
+    // Stale sample timestamps must not report quiet.
+    #expect(!detector.isQuietCandidate(forAtLeast: 0.3, now: 2.5))
+}
+
 @Test func detectorDoesNotAccumulateIsolatedBursts() {
     var detector = AudioSignalDetector()
     for time in [0.0, 1.0, 2.0, 3.0] {
