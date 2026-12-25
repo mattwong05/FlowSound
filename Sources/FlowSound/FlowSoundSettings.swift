@@ -118,7 +118,7 @@ struct FlowSoundSettings: Sendable, Equatable {
         activeDuration: 1.0,
         quietDuration: 3.0,
         fadeOutDuration: 2.0,
-        fadeInDuration: 2.0
+        fadeInDuration: 0.8
     )
 
     static let safariAudioBundleIdentifiers = [

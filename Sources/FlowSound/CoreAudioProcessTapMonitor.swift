@@ -6,6 +6,7 @@ import os
 final class CoreAudioProcessTapMonitor: SimulatableAudioActivityMonitor, @unchecked Sendable {
     var onActivityChanged: (@MainActor (AudioActivity) -> Void)?
     var onQuietDetected: (@MainActor (_ elapsedQuiet: TimeInterval) -> Void)?
+    var onSourceIdleDetected: (@MainActor () -> Void)?
     var onStatusChanged: (@MainActor (AudioMonitorStatus) -> Void)?
 
     private let queue = DispatchQueue(label: "com.flowsound.process-tap-monitor")
@@ -33,6 +34,7 @@ final class CoreAudioProcessTapMonitor: SimulatableAudioActivityMonitor, @unchec
     private var captureHealth = AudioCaptureHealth()
     private var usingProcessFallback = false
     private var hasVerifiedIdle = false
+    private var hasEmittedSourceIdle = false
     private var hasActiveCallInput = false
     private var callInputStartedAt: TimeInterval?
     private var lastCallInputLogAt: TimeInterval = 0
@@ -245,6 +247,7 @@ final class CoreAudioProcessTapMonitor: SimulatableAudioActivityMonitor, @unchec
         lastPCMSampleAt = nil
         usingProcessFallback = false
         hasVerifiedIdle = false
+        hasEmittedSourceIdle = false
         outputObservation = OutputProcessObservation()
         captureHealth.beginSession(now: ProcessInfo.processInfo.systemUptime)
         try installPropertyListeners(sessionID: sessionID)
@@ -323,8 +326,24 @@ final class CoreAudioProcessTapMonitor: SimulatableAudioActivityMonitor, @unchec
         pollRunningOutputProcessesIfNeeded()
         let now = ProcessInfo.processInfo.systemUptime
         if hasActiveCallInput {
+            hasEmittedSourceIdle = false
             currentQuietLock.withLock { $0 = false }
             return
+        }
+        let noAudibleSignal = detector.activity == .quiet
+            || detector.isQuietCandidate(forAtLeast: 0.2, now: now)
+            || (lastPCMSampleAt.map { now - $0 >= FlowSoundConstants.sourceIdleConfirmDuration } ?? true)
+        if outputObservation.confirmsIdle(forAtLeast: FlowSoundConstants.sourceIdleConfirmDuration, now: now),
+           noAudibleSignal {
+            if !hasEmittedSourceIdle {
+                hasEmittedSourceIdle = true
+                detector.confirmQuiet()
+                currentQuietLock.withLock { $0 = true }
+                FlowSoundDiagnostics.log("Core Audio verified source idle (duration=\(String(format: "%.2f", FlowSoundConstants.sourceIdleConfirmDuration))s)")
+                emitSourceIdle()
+            }
+        } else if outputObservation.hasOutput != false || !noAudibleSignal {
+            hasEmittedSourceIdle = false
         }
         if outputObservation.confirmsIdle(now: now),
            lastPCMSampleAt.map({ now - $0 >= FlowSoundConstants.monitorQuietReleaseDuration }) ?? true {
@@ -377,6 +396,15 @@ final class CoreAudioProcessTapMonitor: SimulatableAudioActivityMonitor, @unchec
         }
     }
 
+    private func emitSourceIdle() {
+        guard let sessionID else { return }
+        currentActivity = .quiet
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.callbackGeneration.isCurrent(sessionID) else { return }
+            self.onSourceIdleDetected?()
+        }
+    }
+
     private func emitStatus(_ status: AudioMonitorStatus) {
         guard let sessionID else { return }
         DispatchQueue.main.async { [weak self] in
@@ -391,11 +419,12 @@ final class CoreAudioProcessTapMonitor: SimulatableAudioActivityMonitor, @unchec
             return
         }
         if let activity = detector.record(rms: rms, threshold: settings.activeThreshold, activeDuration: settings.activeDuration, now: now) {
+            if activity == .active { hasEmittedSourceIdle = false }
             if usingProcessFallback { emitStatus(.running) }
             emit(activity, force: true, elapsedQuiet: activity == .quiet ? FlowSoundConstants.monitorQuietReleaseDuration : 0)
         }
         let quietNow = detector.activity == .quiet
-            || detector.isQuietCandidate(forAtLeast: 0.30, now: now)
+            || detector.isQuietCandidate(forAtLeast: FlowSoundConstants.shortAudioQuietProbeDuration, now: now)
         currentQuietLock.withLock { $0 = quietNow }
     }
 
@@ -479,7 +508,7 @@ final class CoreAudioProcessTapMonitor: SimulatableAudioActivityMonitor, @unchec
 
     private func pollRunningOutputProcessesIfNeeded() {
         let now = ProcessInfo.processInfo.systemUptime
-        guard now - lastPollAt >= 0.5 else { return }
+        guard now - lastPollAt >= 0.25 else { return }
         lastPollAt = now
 
         do {

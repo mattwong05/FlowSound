@@ -345,7 +345,7 @@ enum FlowSoundStrings {
         case .fadeIn:
             "Fade in"
         case .fadeInHelp:
-            "Seconds to restore volume. Default: 2.0"
+            "Seconds to restore volume. Default: 0.8"
         case .fadeOut:
             "Fade out"
         case .fadeOutHelp:
@@ -407,7 +407,7 @@ enum FlowSoundStrings {
         case .quietDuration:
             "Quiet duration"
         case .quietDurationHelp:
-            "Seconds of quiet before restoring. Default: 3.0"
+            "Total seconds of quiet before restoring (min 1.25s, default: 3.0)."
         case .recentAudioSources:
             "Recently Detected Audio Sources"
         case .recentAudioSourcesEmpty:
@@ -608,7 +608,7 @@ enum FlowSoundStrings {
         case .fadeIn:
             "淡入"
         case .fadeInHelp:
-            "恢复音量所需时间。默认：2.0 秒"
+            "恢复音量所需时间。默认：0.8 秒"
         case .fadeOut:
             "淡出"
         case .fadeOutHelp:
@@ -670,7 +670,7 @@ enum FlowSoundStrings {
         case .quietDuration:
             "安静时长"
         case .quietDurationHelp:
-            "安静多久后恢复播放。默认：3.0 秒"
+            "恢复播放前的总安静时长（最短 1.25 秒，默认：3.0 秒）。"
         case .recentAudioSources:
             "最近检测到的发声源"
         case .recentAudioSourcesEmpty:

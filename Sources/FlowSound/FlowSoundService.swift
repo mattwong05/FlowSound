@@ -39,6 +39,7 @@ final class FlowSoundService {
     private var generation = UUID()
     private var monitorGeneration = UUID()
     private var quietSince: ContinuousClock.Instant?
+    private var quietReason: QuietReason = .signalQuiet
     private var restoreSession: RestoreSession?
 
     private final class RestoreSession {
@@ -69,6 +70,7 @@ final class FlowSoundService {
         self.activityMonitor = activityMonitor
         activityMonitor.onActivityChanged = { [weak self] in self?.handle($0) }
         activityMonitor.onQuietDetected = { [weak self] elapsed in self?.handle(.quiet, elapsedQuiet: elapsed) }
+        activityMonitor.onSourceIdleDetected = { [weak self] in self?.handleSourceIdle() }
         activityMonitor.onStatusChanged = { [weak self] in self?.monitorStatusChanged($0) }
     }
 
@@ -179,15 +181,34 @@ final class FlowSoundService {
         guard cleanupCount == 0 else { return }
         switch activity {
         case .active:
+            quietReason = .signalQuiet
             cancelQuietWindow()
             guard state == .listening || state == .restoring || state == .awaitingRecovery else { return }
             transition(.watchedAudioStarted)
             startDucking()
         case .quiet:
             if quietSince == nil {
+                quietReason = .signalQuiet
                 quietSince = ContinuousClock.now.advanced(by: .seconds(-max(0, elapsedQuiet)))
+                FlowSoundDiagnostics.log("quiet reason=signalQuiet (quietDuration=\(String(format: "%.2f", settings.quietDuration))s)")
             }
             guard state == .ducking || state == .pausedByFlowSound || state == .awaitingRecovery else { return }
+            scheduleRestore()
+        }
+    }
+
+    private func handleSourceIdle() {
+        guard state != .disabled, monitorStatus == .running else { return }
+        lastActivity = .quiet
+        guard cleanupCount == 0 else { return }
+        quietReason = .sourceIdle
+        quietSince = ContinuousClock.now
+        guard state == .ducking || state == .pausedByFlowSound || state == .awaitingRecovery else { return }
+        if state == .pausedByFlowSound || state == .awaitingRecovery {
+            FlowSoundDiagnostics.log("quiet reason=sourceIdle -> fast restore")
+            cancelQuietWindow()
+            startRestoring()
+        } else {
             scheduleRestore()
         }
     }
@@ -216,7 +237,15 @@ final class FlowSoundService {
     private func scheduleRestore() {
         guard let quietSince, lastActivity == .quiet, monitorStatus == .running else { return }
         quietTask?.cancel()
-        let deadline = quietSince.advanced(by: .seconds(settings.quietDuration))
+        if quietReason == .sourceIdle, state == .pausedByFlowSound || state == .awaitingRecovery {
+            FlowSoundDiagnostics.log("quiet reason=sourceIdle -> fast restore")
+            cancelQuietWindow()
+            startRestoring()
+            return
+        }
+        let deadline = quietReason == .sourceIdle
+            ? ContinuousClock.now
+            : quietSince.advanced(by: .seconds(settings.quietDuration))
         let remaining = max(0, ContinuousClock.now.duration(to: deadline).secondsValue)
         restoreDeadline = Date().addingTimeInterval(remaining)
         let token = generation
@@ -445,4 +474,10 @@ enum FlowSoundConstants {
     static let fadeStepDuration: TimeInterval = 0.1
     static let activeCandidateResetDuration: TimeInterval = 0.75
     static let monitorQuietReleaseDuration: TimeInterval = 1.25
+    /// 进入活跃状态后改用更低的保持阈值（施密特触发迟滞），避免视频里的轻声/弱环境音被误判为静音。
+    static let activeReleaseThresholdRatio: Double = 0.25
+    /// QQ 音乐淡出结束前判断是否跳过 pause->play 的静音探针时长，避免短暂停顿误回弹。
+    static let shortAudioQuietProbeDuration: TimeInterval = 0.75
+    /// 所有受监听进程停止音频输出后确认空闲的防抖时长（用于语音播完等场景的快恢复）。
+    static let sourceIdleConfirmDuration: TimeInterval = 0.4
 }

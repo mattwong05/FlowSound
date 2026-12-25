@@ -310,7 +310,7 @@ final class PreferencesWindowController: NSObject, NSToolbarDelegate, NSWindowDe
             localized("Tune how quickly music makes way, and when it comes back.", "调整音乐淡出、等待和恢复的节奏。")))
         content.addArrangedSubview(makeSection(title: localized("Music transitions", "音乐过渡"), help: "", rows: [
             timingRow(localized("Fade out", "淡出时长"), detail: localized("Ease music down before pausing.", "暂停前，逐渐降低音量。"), field: fadeOutDurationField, range: 0.1...30),
-            timingRow(localized("Resume after silence", "安静多久后恢复"), detail: localized("Wait for other apps to stay quiet.", "其他应用持续安静后再恢复。"), field: quietDurationField, range: 0.1...60),
+            timingRow(localized("Resume after silence", "安静多久后恢复"), detail: localized("Total quiet time before restoring (includes 1.25s silence confirmation).", "恢复前的总安静时长（含 1.25 秒安静确认，建议给视频停顿留出余量）。"), field: quietDurationField, range: FlowSoundConstants.monitorQuietReleaseDuration...60),
             timingRow(localized("Fade in", "淡入时长"), detail: localized("Return to the previous volume smoothly.", "平滑恢复到原来的音量。"), field: fadeInDurationField, range: 0.1...30)
         ]))
         content.addArrangedSubview(makeSection(title: localized("Detection", "声音检测"), help: "", rows: [
@@ -1052,7 +1052,7 @@ final class PreferencesWindowController: NSObject, NSToolbarDelegate, NSWindowDe
         [
             (activeThresholdField, \.activeThreshold, 0.001...1),
             (activeDurationField, \.activeDuration, 0.1...10),
-            (quietDurationField, \.quietDuration, 0.1...60),
+            (quietDurationField, \.quietDuration, FlowSoundConstants.monitorQuietReleaseDuration...60),
             (fadeOutDurationField, \.fadeOutDuration, 0.1...30),
             (fadeInDurationField, \.fadeInDuration, 0.1...30)
         ]

@@ -157,6 +157,65 @@ func qqMusicRepeatedInterruptionsPreserveVolume(_ originalVolume: Int) async thr
     #expect(waitedSeconds < 0.6)
 }
 
+@Test @MainActor func sourceIdleRestoresImmediatelyEvenWithLongQuietDuration() async throws {
+    final class SourceIdleMonitor: AudioActivityMonitor {
+        var onActivityChanged: (@MainActor (AudioActivity) -> Void)?
+        var onQuietDetected: (@MainActor (_ elapsedQuiet: TimeInterval) -> Void)?
+        var onSourceIdleDetected: (@MainActor () -> Void)?
+        var onStatusChanged: (@MainActor (AudioMonitorStatus) -> Void)?
+        func start(settings: FlowSoundSettings) async throws { onStatusChanged?(.running) }
+        func stop() { onStatusChanged?(.stopped) }
+    }
+
+    struct StubAdapter: MusicControlAdapter {
+        let backing: QQMusicControlAdapter
+        var descriptor: MusicControlAdapterDescriptor { backing.descriptor }
+        var playerName: String { backing.playerName }
+        func playbackState() async throws -> MusicPlaybackState { try await backing.playbackState() }
+        func duck(settings: FlowSoundSettings, previous: MusicControlProgress?, report: MusicProgressHandler) async throws -> Bool {
+            try await backing.duck(settings: settings, previous: previous, report: report)
+        }
+        func restore(_ progress: MusicControlProgress, settings: FlowSoundSettings, report: MusicProgressHandler) async throws {
+            try await backing.restore(progress, settings: settings, report: report)
+        }
+        func play() async throws { try await backing.play() }
+        func pause() async throws { try await backing.pause() }
+        func instanceIdentifier() async -> Int32? { 42 }
+    }
+
+    var settings = FlowSoundSettings.defaults
+    settings.quietDuration = 6.0
+    let menu = QQMusicMenu(volume: 60)
+    let adapter = StubAdapter(backing: QQMusicControlAdapter { try await menu.run($0) })
+    let monitor = SourceIdleMonitor()
+    let service = FlowSoundService(settings: settings, musicAdapter: adapter, activityMonitor: monitor)
+
+    service.enable()
+    for _ in 0..<40 {
+        if service.state == .listening { break }
+        try await Task.sleep(for: .milliseconds(10))
+    }
+    monitor.onActivityChanged?(.active)
+    for _ in 0..<40 {
+        if service.state == .pausedByFlowSound { break }
+        try await Task.sleep(for: .milliseconds(10))
+    }
+    #expect(service.state == .pausedByFlowSound)
+
+    // 先进入 signalQuiet 的 6 秒长等待，再触发 sourceIdle，应立即恢复。
+    monitor.onQuietDetected?(1.25)
+    let started = ContinuousClock.now
+    monitor.onSourceIdleDetected?()
+    for _ in 0..<40 {
+        if service.state == .listening { break }
+        try await Task.sleep(for: .milliseconds(15))
+    }
+    let waited = started.duration(to: .now).components
+    let waitedSeconds = Double(waited.seconds) + Double(waited.attoseconds) / 1e18
+    #expect(service.state == .listening)
+    #expect(waitedSeconds < 1.0)
+}
+
 @Test func processGainRampFollowsCosineCurveAndReversesSmoothly() {
     var ramp = ProcessGainRamp(initialGain: 1.0)
     ramp.begin(to: 0.0, duration: 0.1, sampleRate: 1_000)

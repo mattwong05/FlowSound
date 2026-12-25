@@ -8,9 +8,18 @@ The format is based on Keep a Changelog, and this project follows Semantic Versi
 
 ### Added
 
+- Dual-channel quiet recovery: when all monitored output processes stop emitting audio (`sourceIdle`) for `0.4s`, FlowSound restores playback immediately instead of waiting for the full `quietDuration`; when an output process remains open during silent passages (`signalQuiet`), the full configured `quietDuration` still applies.
+- Start QQ Music fade-in immediately after sending Play rather than blocking at zero gain for up to `600ms` on menu-title flip acknowledgement (`duck()` already guards re-interruptions during `.resuming`).
+
 ### Changed
 
+- Lower the default `fadeInDuration` from `2.0s` to `0.8s` so playback returns more snappily after voice messages and videos (keeping the `3.0s` default `quietDuration`).
+- Enforce a `1.25s` minimum quiet duration in Preferences to match the silence confirmation window and clarify that quiet duration represents total silence before restoring.
+- Widen the QQ Music short-audio bounce-skip probe from `0.30s` to `0.75s` so brief speech or video pauses do not abort pausing right after fade-out.
+
 ### Fixed
+
+- Add hysteresis to `AudioSignalDetector` (keeping the configured trigger threshold while holding active audio down to 25% of that threshold) so quiet video passages and light ambient sound do not prematurely resume music.
 
 ### Removed
 

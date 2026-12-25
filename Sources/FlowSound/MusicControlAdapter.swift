@@ -809,18 +809,19 @@ struct QQMusicControlAdapter: MusicControlAdapter {
             FlowSoundDiagnostics.log("QQ Music AX play completed in \(ms)ms (fadeIn=\(faderActive ? String(format: "%.2fs", fadeIn) : "off"))")
             await report(MusicControlProgress(target: .playbackOnly, phase: .resuming))
 
-            // Wait for QQ Music's menu title to flip to "暂停/Pause" before fading in,
-            // so an immediate follow-up interruption doesn't read a stale "播放/Play" title.
-            let confirmed = await waitForState(.playing, using: axController, timeout: .milliseconds(600))
-            if !confirmed {
-                FlowSoundDiagnostics.log("QQ Music AX play state did not flip to playing within 600ms")
-            }
-
+            // Start fading in immediately after reporting .resuming; duck() already waits up to
+            // 600ms when re-interrupting a .resuming phase, so blocking gain at 0.0 here only adds
+            // dead silence when QQ Music's menu title lags behind actual playback.
             if faderActive, let fader {
                 try Task.checkCancellation()
                 // Keep the live tap running at gain=1.0 (fast memcpy passthrough) so AirPods/Bluetooth
                 // never suffers a graph teardown glitch when the fade completes.
                 try await fader.fade(to: 1.0, duration: fadeIn)
+            } else {
+                let confirmed = await waitForState(.playing, using: axController, timeout: .milliseconds(600))
+                if !confirmed {
+                    FlowSoundDiagnostics.log("QQ Music AX play state did not flip to playing within 600ms")
+                }
             }
             return
         }
